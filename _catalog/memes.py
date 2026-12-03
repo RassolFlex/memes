@@ -24,6 +24,7 @@ ROOT = os.path.dirname(HERE)
 THUMBS = os.path.join(HERE, "thumbs")
 TAGS_FILE = os.path.join(HERE, "tags.json")
 CACHE_FILE = os.path.join(HERE, "cache.json")
+DUPES_IGNORE_FILE = os.path.join(HERE, "dupes_ignore.json")
 DATA_FILE = os.path.join(HERE, "memes.js")
 HTML_NAME = "Каталог мемов.html"
 PORT = 8765
@@ -35,6 +36,11 @@ INBOX = "00 Новые (разобрать)"
 
 MAT = re.compile(r"ху[йяеёи]|пизд|бля|[её]б[аеуёлн]|ёб|сук[аи]|пид[оа]р|нахер|дроч|говн|дерьм|жоп|долбо|залуп|обосра|писюн", re.I)
 LOCK = threading.Lock()
+SCAN_LOCK = threading.Lock()
+SCAN_STATE = {
+    "running": False, "phase": "", "done": 0, "total": 0,
+    "current": "", "result": None, "error": None,
+}
 NOWIN = 0x08000000 if os.name == "nt" else 0
 
 
@@ -92,7 +98,11 @@ def make_thumb(path, dur, out):
     return False
 
 
-JUNK = re.compile(r"субтитр|корректор|музык|подписывайтесь|в комментариях|продолжение следует|^пою|^взрыв$|\.com", re.I)
+JUNK = re.compile(
+    r"субтитр|корректор|музык|подписывайтесь|в комментариях|продолжение следует|^пою|^взрыв$|\.com"
+    r"|thanks for watching|subscribe|subtitles by|amara\.org|^music$",
+    re.I,
+)
 
 
 def clean_segments(segs):
@@ -134,7 +144,7 @@ def transcribe(full):
     if len(audio) < 1600:
         return ""
     def run():
-        segs, _ = _WHISPER.transcribe(audio, language="ru", beam_size=5, condition_on_previous_text=False)
+        segs, _ = _WHISPER.transcribe(audio, beam_size=5, condition_on_previous_text=False)
         return [{"t": s.text, "nsp": s.no_speech_prob} for s in segs]
     try:
         segs = run()
@@ -145,9 +155,45 @@ def transcribe(full):
     return clean_segments(segs)
 
 
-def auto_tags(rel, name, info, kind):
+def orientation(info, kind):
+    if kind != "video":
+        return ""
+    w, h = info.get("w"), info.get("h")
+    if not w or not h:
+        return ""
+    r = w / h
+    if r < 0.85:
+        return "v"
+    if r > 1.18:
+        return "h"
+    return "sq"
+
+
+def thumb_dhash(thumb_name):
+    """64-битный dHash превью для поиска визуально похожих мемов."""
+    if not thumb_name:
+        return None
+    full = os.path.join(THUMBS, thumb_name)
+    if not os.path.isfile(full):
+        return None
+    try:
+        from PIL import Image
+        with Image.open(full) as im:
+            im = im.convert("L").resize((9, 8), Image.Resampling.BILINEAR)
+            px = list(im.getdata())
+        bits = 0
+        for row in range(8):
+            off = row * 9
+            for col in range(8):
+                bits = (bits << 1) | (1 if px[off + col] > px[off + col + 1] else 0)
+        return f"{bits:016x}"
+    except Exception:
+        return None
+
+
+def auto_tags(rel, name, info, kind, text=""):
     tags = []
-    if MAT.search(name):
+    if MAT.search(name) or (text and MAT.search(text)):
         tags.append("мат")
     low = name.lower()
     if "[gs" in low or "гринскрин" in low:
@@ -179,8 +225,180 @@ def walk_media():
                 yield rel.replace(os.sep, "/"), ext
 
 
-def scan(log=print):
+def build_data(cache=None, tags_db=None):
+    """Быстрая пересборка memes.js из cache.json и tags.json без обхода диска и Whisper."""
+    if cache is None:
+        cache = load_json(CACHE_FILE, {})
+    if tags_db is None:
+        tags_db = load_json(TAGS_FILE, {})
+    today = date.today().isoformat()
+
+    files = []
+    for rel in sorted(cache.keys()):
+        ext = os.path.splitext(rel)[1].lower()
+        if ext in VIDEO_EXT or ext in AUDIO_EXT:
+            files.append((rel, ext))
+
+    by_stem = {}
+    for rel, ext in files:
+        by_stem.setdefault(os.path.splitext(rel)[0].lower(), []).append((rel, ext))
+
+    items = []
+    for rel, ext in files:
+        kind = "video" if ext in VIDEO_EXT else "audio"
+        siblings = by_stem[os.path.splitext(rel)[0].lower()]
+        if kind == "audio" and any(e in VIDEO_EXT for _, e in siblings):
+            continue  # будет показан как дорожка к видео
+        folder = rel.split("/")[0] if "/" in rel else "Без папки"
+        name = os.path.splitext(os.path.basename(rel))[0]
+        info = cache.get(rel, {})
+        trec = tags_db.get(rel, {})
+        text = trec.get("text", "")
+        it = {
+            "p": rel, "name": name, "cat": folder, "kind": kind,
+            "orient": orientation(info, kind),
+            "tags": trec.get("tags", []), "auto": auto_tags(rel, name, info, kind, text),
+            "added": trec.get("added", today),
+            "text": text,
+            "dur": info.get("dur"), "w": info.get("w"), "h": info.get("h"),
+            "thumb": info.get("thumb"), "size": info.get("size"),
+        }
+        audio = [r for r, e in siblings if e in AUDIO_EXT and kind == "video"]
+        if audio:
+            it["audio"] = audio[0]
+            it["auto"].append("есть аудиодорожка")
+        items.append(it)
+
+    folders = sorted({d for d in os.listdir(ROOT)
+                      if os.path.isdir(os.path.join(ROOT, d)) and d not in SKIP_DIRS and not d.startswith(".")})
+    data = {"generated": datetime.now().strftime("%Y-%m-%d %H:%M"), "root": ROOT,
+            "folders": folders, "items": items}
+    tmp = DATA_FILE + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as fh:
+        fh.write("window.MEMES = ")
+        json.dump(data, fh, ensure_ascii=False)
+        fh.write(";\n")
+    os.replace(tmp, DATA_FILE)
+    return data
+
+
+def _norm_dupe_name(name):
+    s = re.sub(r"\[[^\]]*\]", " ", name.lower().replace("ё", "е"))
+    s = re.sub(r"[^\w\s]+", " ", s, flags=re.U)
+    return re.sub(r"\s+", " ", s).strip()
+
+
+def load_ignored_dupes():
+    raw = load_json(DUPES_IGNORE_FILE, [])
+    out = set()
+    for pair in raw:
+        if isinstance(pair, list) and len(pair) == 2:
+            out.add(tuple(sorted((str(pair[0]), str(pair[1])))))
+    return out
+
+
+def save_ignored_dupes(pairs):
+    save_json(DUPES_IGNORE_FILE, [list(p) for p in sorted(pairs)])
+
+
+def find_dupes():
+    cache = load_json(CACHE_FILE, {})
+    tags_db = load_json(TAGS_FILE, {})
+    ignored = load_ignored_dupes()
+
+    # Убеждаемся, что для всех видео-превью посчитан dhash (кэшируем в cache.json)
+    cache_dirty = False
+    for rel, info in cache.items():
+        if info.get("thumb") and not info.get("dhash"):
+            dh = thumb_dhash(info["thumb"])
+            if dh:
+                info["dhash"] = dh
+                cache_dirty = True
+    if cache_dirty:
+        save_json(CACHE_FILE, cache)
+
+    # Строим список элементов (без аудио-компаньонов)
+    files = []
+    for rel in sorted(cache.keys()):
+        ext = os.path.splitext(rel)[1].lower()
+        if ext in VIDEO_EXT or ext in AUDIO_EXT:
+            files.append((rel, ext))
+    by_stem = {}
+    for rel, ext in files:
+        by_stem.setdefault(os.path.splitext(rel)[0].lower(), []).append((rel, ext))
+
+    entries = []
+    for rel, ext in files:
+        kind = "video" if ext in VIDEO_EXT else "audio"
+        siblings = by_stem[os.path.splitext(rel)[0].lower()]
+        if kind == "audio" and any(e in VIDEO_EXT for _, e in siblings):
+            continue
+        info = cache.get(rel, {})
+        name = os.path.splitext(os.path.basename(rel))[0]
+        dh_hex = info.get("dhash")
+        entries.append({
+            "p": rel, "kind": kind, "size": info.get("size") or 0,
+            "dur": info.get("dur"), "dhash": int(dh_hex, 16) if dh_hex else None,
+            "norm": _norm_dupe_name(name),
+        })
+
+    pairs = []
+    n = len(entries)
+    for i in range(n):
+        a = entries[i]
+        for j in range(i + 1, n):
+            b = entries[j]
+            if a["kind"] != b["kind"]:
+                continue
+            key = tuple(sorted((a["p"], b["p"])))
+            if key in ignored:
+                continue
+
+            dur_diff = abs(a["dur"] - b["dur"]) if (a["dur"] is not None and b["dur"] is not None) else None
+            reason = None
+            score = 99
+
+            # 1) Точный размер файла (+ близкая длительность)
+            if a["size"] > 0 and a["size"] == b["size"] and (dur_diff is None or dur_diff <= 0.6):
+                reason = "Одинаковый размер файла"
+                score = 1
+            # 2) Визуально похожий кадр превью + близкая длительность (пропускаем почти однотонные/чёрные кадры)
+            elif (a["dhash"] is not None and b["dhash"] is not None
+                  and 6 <= a["dhash"].bit_count() <= 58 and 6 <= b["dhash"].bit_count() <= 58):
+                dist = (a["dhash"] ^ b["dhash"]).bit_count()
+                if dist <= 6 and (dur_diff is None or dur_diff <= 3.0):
+                    reason = "Похожий кадр и длительность"
+                    score = 2
+                elif dist <= 10 and dur_diff is not None and dur_diff <= 1.0:
+                    reason = "Похожий кадр и длительность"
+                    score = 3
+            # 3) Одинаковое/похожее название
+            if not reason and len(a["norm"]) >= 6 and len(b["norm"]) >= 6:
+                if a["norm"] == b["norm"]:
+                    reason = "Одинаковое название"
+                    score = 4
+                elif (len(a["norm"]) >= 10 and len(b["norm"]) >= 10 and
+                      (a["norm"] in b["norm"] or b["norm"] in a["norm"]) and
+                      dur_diff is not None and dur_diff <= 2.0):
+                    reason = "Похожее название и длительность"
+                    score = 5
+
+            if reason:
+                pairs.append({"a": key[0], "b": key[1], "reason": reason, "_score": score})
+
+    pairs.sort(key=lambda x: (x["_score"], x["a"], x["b"]))
+    for p in pairs:
+        p.pop("_score", None)
+    return {"pairs": pairs, "ignored_count": len(ignored)}
+
+
+def scan(log=print, progress=None):
+    def prog(phase, done=0, total=0, current=""):
+        if progress:
+            progress(phase, done, total, current)
+
     os.makedirs(THUMBS, exist_ok=True)
+    prog("Сканирование папок", 0, 0, "")
     cache = load_json(CACHE_FILE, {})
     tags_db = load_json(TAGS_FILE, {})
     files = list(walk_media())
@@ -207,13 +425,18 @@ def scan(log=print):
             th = hashlib.md5(f"{rel}|{st.st_size}".encode()).hexdigest()[:16] + ".jpg"
             if make_thumb(full, info.get("dur"), os.path.join(THUMBS, th)):
                 info["thumb"] = th
+                dh = thumb_dhash(th)
+                if dh:
+                    info["dhash"] = dh
         return rel, info
 
     if todo:
         log(f"Новых или изменённых файлов: {len(todo)}, делаю превью...")
+        prog("Превью и метаданные", 0, len(todo), "")
         with ThreadPoolExecutor(max_workers=6) as ex:
             for i, (rel, info) in enumerate(ex.map(work, todo), 1):
                 cache[rel] = info
+                prog("Превью и метаданные", i, len(todo), os.path.basename(rel))
                 if i % 20 == 0 or i == len(todo):
                     log(f"  {i}/{len(todo)}")
     present = {rel for rel, _ in files}
@@ -225,6 +448,12 @@ def scan(log=print):
         if t not in used_thumbs:
             os.remove(os.path.join(THUMBS, t))
     save_json(CACHE_FILE, cache)
+
+    # чистим несуществующие файлы из игнора дубликатов
+    ignored = load_ignored_dupes()
+    cleaned_ignored = {p for p in ignored if p[0] in present and p[1] in present}
+    if len(cleaned_ignored) != len(ignored):
+        save_ignored_dupes(cleaned_ignored)
 
     # 2) теги: переносим их за файлом, если его переименовали или переместили
     orphans = {k: v for k, v in tags_db.items() if k not in present}
@@ -257,7 +486,9 @@ def scan(log=print):
     need = sorted(rel for rel in present if "text" not in tags_db[rel])
     if need:
         log(f"Распознаю речь в {len(need)} файлах...")
+        prog("Распознавание речи", 0, len(need), "")
         for i, rel in enumerate(need, 1):
+            prog("Распознавание речи", i - 1, len(need), os.path.basename(rel))
             try:
                 t = transcribe(os.path.join(ROOT, rel))
             except Exception as e:
@@ -267,49 +498,40 @@ def scan(log=print):
                 log("  faster-whisper не установлен, пропускаю (python -m pip install faster-whisper)")
                 break
             tags_db[rel]["text"] = t
+            prog("Распознавание речи", i, len(need), os.path.basename(rel))
             log(f"  {i}/{len(need)} {os.path.basename(rel)}: {t[:60] or '(без речи)'}")
         save_json(TAGS_FILE, dict(sorted(tags_db.items())))
 
-    # 3) пары видео + отдельная аудиодорожка с тем же именем
-    by_stem = {}
-    for rel, ext in files:
-        by_stem.setdefault(os.path.splitext(rel)[0].lower(), []).append((rel, ext))
-
-    items = []
-    for rel, ext in files:
-        kind = "video" if ext in VIDEO_EXT else "audio"
-        siblings = by_stem[os.path.splitext(rel)[0].lower()]
-        if kind == "audio" and any(e in VIDEO_EXT for _, e in siblings):
-            continue  # будет показан как дорожка к видео
-        folder = rel.split("/")[0] if "/" in rel else "Без папки"
-        name = os.path.splitext(os.path.basename(rel))[0]
-        info = cache.get(rel, {})
-        it = {
-            "p": rel, "name": name, "cat": folder, "kind": kind,
-            "tags": tags_db[rel].get("tags", []), "auto": auto_tags(rel, name, info, kind),
-            "added": tags_db[rel].get("added", today),
-            "text": tags_db[rel].get("text", ""),
-            "dur": info.get("dur"), "w": info.get("w"), "h": info.get("h"),
-            "thumb": info.get("thumb"), "size": info.get("size"),
-        }
-        audio = [r for r, e in siblings if e in AUDIO_EXT and kind == "video"]
-        if audio:
-            it["audio"] = audio[0]
-            it["auto"].append("есть аудиодорожка")
-        items.append(it)
-
-    folders = sorted({d for d in os.listdir(ROOT)
-                      if os.path.isdir(os.path.join(ROOT, d)) and d not in SKIP_DIRS and not d.startswith(".")})
-    data = {"generated": datetime.now().strftime("%Y-%m-%d %H:%M"), "root": ROOT,
-            "folders": folders, "items": items}
-    with open(DATA_FILE, "w", encoding="utf-8") as fh:
-        fh.write("window.MEMES = ")
-        json.dump(data, fh, ensure_ascii=False)
-        fh.write(";\n")
-    log(f"В каталоге: {len(items)} мемов. Новых: {len(added)}")
+    prog("Сборка каталога", 1, 1, "")
+    data = build_data(cache, tags_db)
+    log(f"В каталоге: {len(data['items'])} мемов. Новых: {len(added)}")
     for a in added:
         log(f"  + {a}")
     return data
+
+
+def start_rescan_bg():
+    with SCAN_LOCK:
+        if SCAN_STATE["running"]:
+            return False
+        SCAN_STATE.update(running=True, phase="Запуск...", done=0, total=0, current="", result=None, error=None)
+
+    def _progress(phase, done, total, current):
+        with SCAN_LOCK:
+            SCAN_STATE.update(phase=phase, done=done, total=total, current=current)
+
+    def _run():
+        try:
+            with LOCK:
+                data = scan(log=lambda *_: None, progress=_progress)
+            with SCAN_LOCK:
+                SCAN_STATE.update(running=False, phase="Готово", result=data, error=None)
+        except Exception as e:
+            with SCAN_LOCK:
+                SCAN_STATE.update(running=False, phase="Ошибка", result=None, error=str(e))
+
+    threading.Thread(target=_run, daemon=True).start()
+    return True
 
 
 def to_recycle_bin(paths):
@@ -364,6 +586,12 @@ class Handler(SimpleHTTPRequestHandler):
             return
         if self.path == "/api/ping":
             return self.send_json({"ok": True})
+        if self.path == "/api/rescan/status":
+            with SCAN_LOCK:
+                return self.send_json(dict(SCAN_STATE))
+        if self.path == "/api/dupes":
+            with LOCK:
+                return self.send_json(find_dupes())
         rng = self.headers.get("Range")
         if not rng:
             return super().do_GET()
@@ -406,9 +634,10 @@ class Handler(SimpleHTTPRequestHandler):
         try:
             n = int(self.headers.get("Content-Length") or 0)
             req = json.loads(self.rfile.read(n) or b"{}")
+            if self.path == "/api/rescan":
+                started = start_rescan_bg()
+                return self.send_json({"started": started, "running": True})
             with LOCK:
-                if self.path == "/api/rescan":
-                    return self.send_json(scan(log=lambda *_: None))
                 if self.path == "/api/reveal":
                     full = safe_path(req["p"])
                     subprocess.Popen(["explorer", "/select,", full])
@@ -420,15 +649,57 @@ class Handler(SimpleHTTPRequestHandler):
                     db = load_json(TAGS_FILE, {})
                     tags = sorted({t.strip().lower() for t in req["tags"] if t.strip()})
                     db.setdefault(req["p"], {"added": date.today().isoformat()})["tags"] = tags
-                    save_json(TAGS_FILE, db)
-                    return self.send_json(scan(log=lambda *_: None))
+                    save_json(TAGS_FILE, dict(sorted(db.items())))
+                    return self.send_json(build_data(tags_db=db))
+                if self.path == "/api/text":
+                    db = load_json(TAGS_FILE, {})
+                    db.setdefault(req["p"], {"added": date.today().isoformat()})["text"] = (req.get("text") or "").strip()
+                    save_json(TAGS_FILE, dict(sorted(db.items())))
+                    return self.send_json(build_data(tags_db=db))
+                if self.path == "/api/retranscribe":
+                    full = safe_path(req["p"])
+                    t = transcribe(full)
+                    if t is None:
+                        return self.send_json({"error": "faster-whisper не установлен"}, 500)
+                    db = load_json(TAGS_FILE, {})
+                    db.setdefault(req["p"], {"added": date.today().isoformat()})["text"] = t
+                    save_json(TAGS_FILE, dict(sorted(db.items())))
+                    return self.send_json(build_data(tags_db=db))
+                if self.path == "/api/dupes/ignore":
+                    a, b = req.get("a", ""), req.get("b", "")
+                    if not a or not b or a == b:
+                        return self.send_json({"error": "Некорректная пара"}, 400)
+                    ignored = load_ignored_dupes()
+                    ignored.add(tuple(sorted((a, b))))
+                    save_ignored_dupes(ignored)
+                    return self.send_json({"ok": True, "ignored_count": len(ignored)})
                 if self.path == "/api/delete":
                     src = safe_path(req["p"])
                     paths = [src] + [os.path.splitext(src)[0] + e for e in AUDIO_EXT
                                      if os.path.exists(os.path.splitext(src)[0] + e)
                                      and os.path.normcase(os.path.splitext(src)[0] + e) != os.path.normcase(src)]
                     to_recycle_bin(paths)
-                    return self.send_json(scan(log=lambda *_: None))
+                    cache = load_json(CACHE_FILE, {})
+                    db = load_json(TAGS_FILE, {})
+                    removed_rels = {os.path.relpath(p, ROOT).replace(os.sep, "/") for p in paths}
+                    for r in removed_rels:
+                        info = cache.pop(r, None)
+                        db.pop(r, None)
+                        if info and info.get("thumb"):
+                            still_used = any(c.get("thumb") == info["thumb"] for c in cache.values())
+                            th_path = os.path.join(THUMBS, info["thumb"])
+                            if not still_used and os.path.isfile(th_path):
+                                try:
+                                    os.remove(th_path)
+                                except OSError:
+                                    pass
+                    save_json(CACHE_FILE, cache)
+                    save_json(TAGS_FILE, dict(sorted(db.items())))
+                    ignored = load_ignored_dupes()
+                    cleaned = {p for p in ignored if p[0] not in removed_rels and p[1] not in removed_rels}
+                    if len(cleaned) != len(ignored):
+                        save_ignored_dupes(cleaned)
+                    return self.send_json(build_data(cache, db))
                 if self.path == "/api/move":
                     src = safe_path(req["p"])
                     folder = req["folder"].strip()
@@ -445,15 +716,25 @@ class Handler(SimpleHTTPRequestHandler):
                         a = os.path.splitext(src)[0] + e
                         if os.path.exists(a) and os.path.normcase(a) != os.path.normcase(src):
                             pairs.append((a, os.path.splitext(dst)[0] + e))
+                    cache = load_json(CACHE_FILE, {})
                     db = load_json(TAGS_FILE, {})
+                    renames = {}
                     for s, d in pairs:
                         os.replace(s, d)
                         rs = os.path.relpath(s, ROOT).replace(os.sep, "/")
                         rd = os.path.relpath(d, ROOT).replace(os.sep, "/")
+                        renames[rs] = rd
                         if rs in db:
                             db[rd] = db.pop(rs)
-                    save_json(TAGS_FILE, db)
-                    data = scan(log=lambda *_: None)
+                        if rs in cache:
+                            cache[rd] = cache.pop(rs)
+                    save_json(CACHE_FILE, cache)
+                    save_json(TAGS_FILE, dict(sorted(db.items())))
+                    ignored = load_ignored_dupes()
+                    updated_ignored = {tuple(sorted((renames.get(p[0], p[0]), renames.get(p[1], p[1])))) for p in ignored}
+                    if updated_ignored != ignored:
+                        save_ignored_dupes(updated_ignored)
+                    data = build_data(cache, db)
                     data["moved"] = os.path.relpath(dst, ROOT).replace(os.sep, "/")
                     return self.send_json(data)
             self.send_json({"error": "unknown"}, 404)
