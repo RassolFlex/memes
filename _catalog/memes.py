@@ -41,6 +41,11 @@ SCAN_STATE = {
     "running": False, "phase": "", "done": 0, "total": 0,
     "current": "", "result": None, "error": None,
 }
+DL_LOCK = threading.Lock()
+DL_STATE = {
+    "running": False, "phase": "", "percent": 0, "detail": "",
+    "logs": [], "result": None, "added": None, "error": None,
+}
 NOWIN = 0x08000000 if os.name == "nt" else 0
 
 
@@ -52,7 +57,22 @@ def find_ffmpeg():
         return shutil.which("ffmpeg")
 
 
+def find_ytdlp():
+    exe = shutil.which("yt-dlp")
+    if exe:
+        return [exe]
+    venv_exe = r"D:\Work\TikTok\.tools\venv\Scripts\yt-dlp.exe"
+    if os.path.isfile(venv_exe):
+        return [venv_exe]
+    try:
+        import yt_dlp  # noqa: F401
+        return [sys.executable, "-m", "yt_dlp"]
+    except Exception:
+        return None
+
+
 FFMPEG = find_ffmpeg()
+YTDLP = find_ytdlp()
 
 
 def load_json(path, default):
@@ -123,16 +143,16 @@ def clean_segments(segs):
 _WHISPER = None
 
 
-def transcribe(full):
-    """Распознаёт речь, если установлен faster-whisper. Возвращает None, если распознавать нечем."""
+def transcribe_info(full):
+    """Распознаёт речь, возвращает (text, lang) или (None, None), если faster-whisper недоступен."""
     global _WHISPER
     if not FFMPEG:
-        return None
+        return None, None
     try:
         import numpy as np
         from faster_whisper import WhisperModel
     except Exception:
-        return None
+        return None, None
     if _WHISPER is None:
         try:
             _WHISPER = WhisperModel("large-v3-turbo", device="cuda", compute_type="float16")
@@ -142,17 +162,23 @@ def transcribe(full):
                         "-f", "f32le", "-"], capture_output=True, creationflags=NOWIN)
     audio = np.frombuffer(r.stdout, np.float32)
     if len(audio) < 1600:
-        return ""
+        return "", None
     def run():
-        segs, _ = _WHISPER.transcribe(audio, beam_size=5, condition_on_previous_text=False)
-        return [{"t": s.text, "nsp": s.no_speech_prob} for s in segs]
+        segs, info = _WHISPER.transcribe(audio, beam_size=5, condition_on_previous_text=False)
+        return [{"t": s.text, "nsp": s.no_speech_prob} for s in segs], getattr(info, "language", None)
     try:
-        segs = run()
+        segs, lang = run()
     except Exception:
         # видеокарта не завелась (нет библиотек CUDA) - считаем на процессоре
         _WHISPER = WhisperModel("small", device="cpu", compute_type="int8")
-        segs = run()
-    return clean_segments(segs)
+        segs, lang = run()
+    return clean_segments(segs), lang
+
+
+def transcribe(full):
+    """Распознаёт речь, если установлен faster-whisper. Возвращает None, если распознавать нечем."""
+    text, _ = transcribe_info(full)
+    return text
 
 
 def orientation(info, kind):
@@ -263,6 +289,8 @@ def build_data(cache=None, tags_db=None):
             "dur": info.get("dur"), "w": info.get("w"), "h": info.get("h"),
             "thumb": info.get("thumb"), "size": info.get("size"),
         }
+        if trec.get("source"):
+            it["source"] = trec["source"]
         audio = [r for r, e in siblings if e in AUDIO_EXT and kind == "video"]
         if audio:
             it["audio"] = audio[0]
@@ -534,6 +562,199 @@ def start_rescan_bg():
     return True
 
 
+def _parse_tc(s):
+    s = (s or "").strip().replace(",", ".")
+    if not s:
+        return None
+    parts = s.split(":")
+    try:
+        nums = [float(x) for x in parts]
+    except ValueError:
+        raise ValueError(f"Неверный таймкод: {s}")
+    if len(nums) == 1:
+        sec = nums[0]
+    elif len(nums) == 2:
+        sec = nums[0] * 60 + nums[1]
+    elif len(nums) == 3:
+        sec = nums[0] * 3600 + nums[1] * 60 + nums[2]
+    else:
+        raise ValueError(f"Неверный таймкод: {s}")
+    if sec < 0:
+        raise ValueError(f"Отрицательный таймкод: {s}")
+    return sec
+
+
+def _sanitize_name(s):
+    s = re.sub(r'[<>:"/\\|?*\r\n\t]+', " ", s or "")
+    s = re.sub(r"\s+", " ", s).strip(" .")
+    return s[:120] or "meme"
+
+
+def start_download_bg(url, folder, name="", start="", end="", audio_only=False):
+    if not YTDLP:
+        raise RuntimeError("yt-dlp не найден")
+    url = (url or "").strip()
+    if not re.match(r"^https?://", url, re.I):
+        raise ValueError("Ссылка должна начинаться с http:// или https://")
+    folder = (folder or "").strip() or INBOX
+    if re.search(r'[<>:"/\\|?*]', folder):
+        raise ValueError("Недопустимые символы в имени папки")
+    safe_path(f"{folder}/test.mp4")
+
+    t_start = _parse_tc(start)
+    t_end = _parse_tc(end)
+    if t_start is not None and t_end is not None and (t_end - t_start) < 1.0:
+        raise ValueError("Минимальная длина отрезка - 1 секунда")
+
+    with DL_LOCK:
+        if DL_STATE["running"]:
+            raise RuntimeError("Уже идёт загрузка, подожди завершения")
+        DL_STATE.update(running=True, phase="Запуск yt-dlp...", percent=0, detail="", logs=[], result=None, added=None, error=None)
+
+    def _set(**kw):
+        with DL_LOCK:
+            DL_STATE.update(**kw)
+
+    def _log(line):
+        with DL_LOCK:
+            logs = DL_STATE["logs"]
+            # обновляем последнюю строку, если это повторная строка прогресса [download]
+            if line.startswith("[download]") and "%" in line and logs and logs[-1].startswith("[download]") and "%" in logs[-1]:
+                logs[-1] = line
+            else:
+                logs.append(line)
+                if len(logs) > 80:
+                    del logs[:len(logs) - 80]
+
+    def _run():
+        import tempfile
+        tmp_dir = tempfile.mkdtemp(prefix="_dl_", dir=HERE)
+        try:
+            cmd = list(YTDLP) + [
+                "--no-playlist", "--newline", "--progress",
+                "--windows-filenames",
+                "-o", os.path.join(tmp_dir, "%(title).100s.%(ext)s"),
+            ]
+            if FFMPEG:
+                cmd += ["--ffmpeg-location", FFMPEG]
+            if audio_only:
+                cmd += ["-x", "--audio-format", "mp3", "--audio-quality", "0"]
+            else:
+                cmd += ["-f", "bv*[height<=1080][ext=mp4]+ba[ext=m4a]/b[height<=1080][ext=mp4]/bv*[height<=1080]+ba/b[height<=1080]/b", "--merge-output-format", "mp4"]
+            if t_start is not None or t_end is not None:
+                s_str = f"{t_start:.2f}" if t_start is not None else "0"
+                e_str = f"{t_end:.2f}" if t_end is not None else "inf"
+                cmd += ["--download-sections", f"*{s_str}-{e_str}", "--force-keyframes-at-cuts"]
+            cmd.append(url)
+
+            _log(f"[init] yt-dlp: {' '.join(YTDLP)}")
+            _log(f"[init] папка: {folder} | режим: {'только звук (mp3)' if audio_only else 'видео (mp4)'}")
+            if t_start is not None or t_end is not None:
+                _log(f"[init] отрезок: {t_start if t_start is not None else 0:.2f}s - {f'{t_end:.2f}s' if t_end is not None else 'конец'}")
+            _log(f"[init] URL: {url}")
+
+            _set(phase="Скачивание...", percent=5, detail=url)
+            proc = subprocess.Popen(
+                cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                text=True, encoding="utf-8", errors="replace", creationflags=NOWIN,
+            )
+            last_lines = []
+            pct_re = re.compile(r"\[download\]\s+(\d+(?:\.\d+)?)%")
+            for line in proc.stdout:
+                line = line.strip()
+                if not line:
+                    continue
+                _log(line)
+                last_lines.append(line)
+                if len(last_lines) > 12:
+                    last_lines.pop(0)
+                m = pct_re.search(line)
+                if m:
+                    p = min(99, int(float(m[1])))
+                    _set(phase=f"Скачивание: {p}%", percent=p, detail=line)
+                elif "[Merger]" in line or "[ExtractAudio]" in line or "[Fixup" in line or "[ffmpeg]" in line.lower():
+                    _set(phase="Обработка видео/аудио...", percent=95, detail=line)
+            rc = proc.wait()
+            if rc != 0:
+                err_msg = next((l for l in reversed(last_lines) if "ERROR:" in l), last_lines[-1] if last_lines else f"код {rc}")
+                raise RuntimeError(err_msg)
+
+            # Находим скачанный медиафайл
+            downloaded = []
+            for fn in os.listdir(tmp_dir):
+                ext = os.path.splitext(fn)[1].lower()
+                if ext in VIDEO_EXT or ext in AUDIO_EXT:
+                    downloaded.append(os.path.join(tmp_dir, fn))
+            if not downloaded:
+                raise RuntimeError("Файл после загрузки не найден")
+            downloaded.sort(key=lambda p: os.path.getsize(p), reverse=True)
+            src_file = downloaded[0]
+            ext = os.path.splitext(src_file)[1].lower()
+
+            base_name = _sanitize_name(name) if (name or "").strip() else _sanitize_name(os.path.splitext(os.path.basename(src_file))[0])
+            target_dir = os.path.join(ROOT, folder)
+            os.makedirs(target_dir, exist_ok=True)
+            dst_file = safe_path(f"{folder}/{base_name}{ext}")
+            idx = 2
+            while os.path.exists(dst_file):
+                dst_file = safe_path(f"{folder}/{base_name} ({idx}){ext}")
+                idx += 1
+
+            shutil.move(src_file, dst_file)
+            rel = os.path.relpath(dst_file, ROOT).replace(os.sep, "/")
+            _log(f"[file] сохранён: {rel}")
+
+            _set(phase="Превью и метаданные...", percent=96, detail=os.path.basename(dst_file))
+            st = os.stat(dst_file)
+            info = probe(dst_file)
+            info.update(size=st.st_size, mtime=int(st.st_mtime))
+            res_s = f"{info.get('w')}x{info.get('h')}" if info.get("w") else "аудио"
+            _log(f"[probe] {res_s}, {info.get('dur', '?')} с, {st.st_size / 1048576:.2f} МБ")
+            if ext in VIDEO_EXT:
+                os.makedirs(THUMBS, exist_ok=True)
+                th = hashlib.md5(f"{rel}|{st.st_size}".encode()).hexdigest()[:16] + ".jpg"
+                if make_thumb(dst_file, info.get("dur"), os.path.join(THUMBS, th)):
+                    info["thumb"] = th
+                    dh = thumb_dhash(th)
+                    if dh:
+                        info["dhash"] = dh
+                    _log(f"[thumb] готово: {th}")
+
+            _set(phase="Распознавание речи...", percent=98, detail=os.path.basename(dst_file))
+            try:
+                text, lang = transcribe_info(dst_file)
+                if text is not None:
+                    _log(f"[whisper] язык: {lang or '-'} | текст: {text[:120] or '(без речи)'}")
+                else:
+                    _log("[whisper] пропущено (faster-whisper недоступен)")
+            except Exception as we:
+                text = None
+                _log(f"[whisper] ошибка: {we}")
+
+            with LOCK:
+                cache = load_json(CACHE_FILE, {})
+                db = load_json(TAGS_FILE, {})
+                cache[rel] = info
+                rec = {"tags": [], "added": date.today().isoformat(), "size": st.st_size, "source": url}
+                if text is not None:
+                    rec["text"] = text
+                db[rel] = rec
+                save_json(CACHE_FILE, cache)
+                save_json(TAGS_FILE, dict(sorted(db.items())))
+                data = build_data(cache, db)
+
+            _log("[done] каталог обновлён")
+            _set(running=False, phase="Готово", percent=100, detail=os.path.basename(dst_file), result=data, added=rel, error=None)
+        except Exception as e:
+            _log(f"[error] {e}")
+            _set(running=False, phase="Ошибка", percent=0, detail="", result=None, added=None, error=str(e))
+        finally:
+            shutil.rmtree(tmp_dir, ignore_errors=True)
+
+    threading.Thread(target=_run, daemon=True).start()
+    return True
+
+
 def to_recycle_bin(paths):
     """Перемещает файлы в Корзину Windows (их можно восстановить)."""
     import ctypes
@@ -585,10 +806,15 @@ class Handler(SimpleHTTPRequestHandler):
             self.end_headers()
             return
         if self.path == "/api/ping":
-            return self.send_json({"ok": True})
+            return self.send_json({"ok": True, "ytdlp": bool(YTDLP)})
         if self.path == "/api/rescan/status":
             with SCAN_LOCK:
                 return self.send_json(dict(SCAN_STATE))
+        if self.path == "/api/download/status":
+            with DL_LOCK:
+                st = dict(DL_STATE)
+                st["available"] = bool(YTDLP)
+                return self.send_json(st)
         if self.path == "/api/dupes":
             with LOCK:
                 return self.send_json(find_dupes())
@@ -637,6 +863,21 @@ class Handler(SimpleHTTPRequestHandler):
             if self.path == "/api/rescan":
                 started = start_rescan_bg()
                 return self.send_json({"started": started, "running": True})
+            if self.path == "/api/download":
+                try:
+                    start_download_bg(
+                        url=req.get("url", ""),
+                        folder=req.get("folder", INBOX),
+                        name=req.get("name", ""),
+                        start=req.get("start", ""),
+                        end=req.get("end", ""),
+                        audio_only=bool(req.get("audio_only", False)),
+                    )
+                    return self.send_json({"started": True, "running": True})
+                except ValueError as ve:
+                    return self.send_json({"error": str(ve)}, 400)
+                except RuntimeError as re_err:
+                    return self.send_json({"error": str(re_err)}, 409)
             with LOCK:
                 if self.path == "/api/reveal":
                     full = safe_path(req["p"])

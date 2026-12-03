@@ -121,6 +121,24 @@ aside h3 a:hover { color: var(--accent); }
 .ditem-act { margin-top: 6px; display: flex; gap: 6px; flex-wrap: wrap; }
 @media (max-width: 720px) { .dpair-grid { grid-template-columns: 1fr; } }
 
+/* окно скачивания по ссылке */
+.dlbox { background: var(--panel); border-radius: 14px; width: min(580px, 100%); max-height: 90vh; overflow-y: auto; padding: 18px; display: flex; flex-direction: column; gap: 12px; }
+.dlbox h2 { margin: 0; font-size: 18px; }
+.dlinfo { font-size: 12px; color: var(--text); background: rgba(255,176,32,.1); border: 1px solid rgba(255,176,32,.35); border-radius: 8px; padding: 7px 10px; }
+.dlrow { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.tcgrp { display: flex; align-items: center; gap: 4px; }
+.tcgrp input { width: 100%; text-align: center; font-variant-numeric: tabular-nums; padding: 7px 6px; }
+.tcgrp span { color: var(--muted); font-weight: 700; }
+.tc-presets { display: flex; gap: 5px; flex-wrap: wrap; margin-top: 6px; }
+.tc-presets .chip { padding: 2px 8px; font-size: 11px; }
+.msource { font-size: 12px; color: var(--accent); word-break: break-all; text-decoration: none; display: inline-block; }
+.msource:hover { text-decoration: underline; }
+.dlchk { display: flex; align-items: center; gap: 8px; font-size: 13px; cursor: pointer; user-select: none; }
+.dllog { margin: 0; background: #0b0c0e; border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; font: 11.5px/1.45 Consolas, monospace; color: #b7bec9; max-height: 180px; overflow: auto; white-space: pre-wrap; word-break: break-word; }
+.dllog[hidden] { display: none; }
+.dlerr { font-size: 12px; color: var(--danger); background: rgba(255,92,92,.1); border: 1px solid rgba(255,92,92,.35); border-radius: 8px; padding: 8px 10px; word-break: break-word; }
+.dlerr[hidden] { display: none; }
+
 .toast { position: fixed; bottom: 20px; left: 50%; transform: translateX(-50%) translateY(80px); background: var(--text); color: var(--bg); padding: 9px 16px; border-radius: 8px; font-weight: 600; transition: transform .2s; z-index: 20; pointer-events: none; }
 .toast.show { transform: translateX(-50%) translateY(0); }
 
@@ -151,6 +169,7 @@ aside h3 a:hover { color: var(--accent); }
   <label class="size" title="Размер карточек">▦ <input id="size" type="range" min="150" max="420" step="10"></label>
   <button id="soundBtn" class="hbtn" title="Звук при наведении (S)">🔇 Звук</button>
   <button id="randomBtn" class="hbtn" title="Случайный мем из текущей выборки (R)">🎲 Случайный</button>
+  <button id="dlBtn" class="hbtn" title="Скачать мем по ссылке (yt-dlp)">⬇ Скачать</button>
   <button id="dupesBtn" class="hbtn" title="Найти возможные дубликаты">👯 Дубли</button>
   <button id="rescanBtn" class="hbtn" title="Пересканировать папки">⟳ Обновить</button>
   <button id="filtersBtn" class="hbtn">Фильтры</button>
@@ -191,6 +210,10 @@ aside h3 a:hover { color: var(--accent); }
         <h2 id="mtitle"></h2>
         <div class="sub" id="msub"></div>
       </div>
+      <div id="msourceBox" hidden>
+        <div class="lbl">Источник</div>
+        <a id="msource" class="msource" target="_blank" rel="noopener noreferrer"></a>
+      </div>
       <div id="mtextBox">
         <div class="lbl">Что говорят (для поиска)</div>
         <textarea id="mtext" class="field mtext" rows="3" placeholder="Слова из ролика (можно дописать или поправить вручную)..."></textarea>
@@ -223,6 +246,65 @@ aside h3 a:hover { color: var(--accent); }
       </div>
       <div class="offline" id="offline" hidden>Редактирование тегов, перенос и «В проводнике» работают, если каталог открыт через <b>Каталог мемов.bat</b>. Сейчас он открыт просто как файл, поэтому доступны только просмотр и копирование пути.</div>
       <div class="mnav">← → соседний мем · Esc закрыть · C копировать путь · E проводник · Del удалить</div>
+    </div>
+  </div>
+</div>
+<div class="modal" id="dlModal">
+  <div class="dlbox">
+    <div style="display:flex; justify-content:space-between; align-items:center; gap:8px">
+      <h2>Скачать мем по ссылке</h2>
+      <button class="btn" id="dlClose">✕</button>
+    </div>
+    <div class="dlinfo">Максимальное качество видео - <b>1080p MP4</b>.</div>
+    <div>
+      <div class="lbl">Ссылка (YouTube, TikTok, Reels, VK, Twitch и др.)</div>
+      <input class="field" id="dlUrl" type="url" placeholder="https://..." autocomplete="off">
+    </div>
+    <div>
+      <div class="lbl">Папка назначения</div>
+      <select class="field" id="dlFolder"></select>
+    </div>
+    <div>
+      <div class="lbl">Имя файла (необязательно)</div>
+      <input class="field" id="dlName" placeholder="Если пусто - возьмёт название ролика">
+    </div>
+    <div>
+      <div class="lbl">Отрезок по времени (мин : сек · 0:00 - 0:00 = всё видео)</div>
+      <div class="dlrow">
+        <div>
+          <div class="hint" style="margin:0 0 4px">От</div>
+          <div class="tcgrp">
+            <input class="field" id="dlStartM" type="number" min="0" value="0">
+            <span>:</span>
+            <input class="field" id="dlStartS" type="number" min="0" step="1" value="0">
+          </div>
+        </div>
+        <div>
+          <div class="hint" style="margin:0 0 4px">До</div>
+          <div class="tcgrp">
+            <input class="field" id="dlEndM" type="number" min="0" value="0">
+            <span>:</span>
+            <input class="field" id="dlEndS" type="number" min="0" step="1" value="0">
+          </div>
+        </div>
+      </div>
+      <div class="tc-presets">
+        <button type="button" class="chip" id="tcReset">Сбросить время</button>
+      </div>
+    </div>
+    <label class="dlchk"><input type="checkbox" id="dlAudio"> Только звук (.mp3)</label>
+    <div class="scanbar" id="dlProg" style="margin:0" hidden>
+      <div class="scanbar-top">
+        <span id="dlPhase">Запуск...</span>
+        <span class="scanbar-cur" id="dlDetail"></span>
+      </div>
+      <div class="scanbar-track"><div class="scanbar-fill" id="dlFill"></div></div>
+    </div>
+    <pre class="dllog" id="dlLog" hidden></pre>
+    <div class="dlerr" id="dlErr" hidden></div>
+    <div class="row" style="justify-content:flex-end; margin-top:4px">
+      <button class="btn" id="dlCancel">Закрыть</button>
+      <button class="btn primary" id="bStartDl">⬇ Скачать</button>
     </div>
   </div>
 </div>
@@ -444,6 +526,8 @@ function openModal(i) {
   const res = it.w ? ` · ${it.w}×${it.h}` : "";
   const mb = it.size ? ` · ${(it.size / 1048576).toFixed(1)} МБ` : "";
   $("#msub").innerHTML = `${esc(it.cat)} · ${fmtDur(it.dur)}${res}${mb}<br>${esc(it.p)}` + (it.audio ? `<br>Аудиодорожка: ${esc(it.audio.split("/").pop())}` : "");
+  $("#msourceBox").hidden = !it.source;
+  if (it.source) { $("#msource").href = it.source; $("#msource").textContent = it.source; }
   renderModalTags(it);
   $("#mtext").value = it.text || "";
   $("#mfolder").innerHTML = [...new Set([...DATA.folders, it.cat])].sort().map(f => `<option ${f === it.cat ? "selected" : ""}>${esc(f)}</option>`).join("");
@@ -533,6 +617,152 @@ $("#rescanBtn").onclick = async () => {
     $("#rescanBtn").textContent = "⟳ Обновить"; $("#rescanBtn").disabled = false;
   }
 };
+
+let dlPollTimer = null;
+function stopDlPoll() { clearTimeout(dlPollTimer); dlPollTimer = null; }
+function closeDl() { $("#dlModal").classList.remove("open"); }
+function setDlBusy(busy) {
+  ["#dlUrl", "#dlFolder", "#dlName", "#dlStartM", "#dlStartS", "#dlEndM", "#dlEndS", "#dlAudio", "#bStartDl", "#tcReset"].forEach(s => $(s).disabled = busy);
+  $("#bStartDl").textContent = busy ? "Скачиваю..." : "⬇ Скачать";
+}
+function readTcSec(mSel, sSel) {
+  const m = Number($(mSel).value.trim() || 0), s = Number($(sSel).value.trim() || 0);
+  if (isNaN(m) || isNaN(s) || m < 0 || s < 0) return 0;
+  return m * 60 + s;
+}
+function writeTcSec(mSel, sSel, sec) {
+  const v = Math.max(0, Number(sec || 0));
+  const m = Math.floor(v / 60), s = Math.round((v - m * 60) * 100) / 100;
+  $(mSel).value = m; $(sSel).value = s;
+}
+function resetTc() { writeTcSec("#dlStartM", "#dlStartS", 0); writeTcSec("#dlEndM", "#dlEndS", 0); }
+function syncEndMin() {
+  const sSec = readTcSec("#dlStartM", "#dlStartS");
+  const eSec = readTcSec("#dlEndM", "#dlEndS");
+  if (sSec > 0 && eSec < sSec + 1) writeTcSec("#dlEndM", "#dlEndS", sSec + 1);
+}
+function bindTcPair(mSel, sSel, isStart) {
+  const mEl = $(mSel), sEl = $(sSel);
+  mEl.addEventListener("keydown", e => { if (e.key === ":" || e.key === "ж" || e.key === "Ж") { e.preventDefault(); sEl.focus(); sEl.select(); } });
+  [mEl, sEl].forEach(el => {
+    el.addEventListener("focus", () => el.select());
+    el.addEventListener("mouseup", e => { e.preventDefault(); el.select(); });
+    el.addEventListener("blur", () => { if (el.value.trim() === "" || Number(el.value) < 0) el.value = "0"; if (isStart) syncEndMin(); });
+    if (isStart) el.addEventListener("input", syncEndMin);
+    el.addEventListener("paste", e => {
+      const txt = (e.clipboardData || window.clipboardData).getData("text").trim();
+      const parts = txt.split(":").map(x => x.trim());
+      if (parts.length === 2 && !isNaN(Number(parts[0])) && !isNaN(Number(parts[1]))) {
+        e.preventDefault(); mEl.value = parts[0]; sEl.value = parts[1]; if (isStart) syncEndMin();
+      } else if (parts.length === 3 && !isNaN(Number(parts[0])) && !isNaN(Number(parts[1])) && !isNaN(Number(parts[2]))) {
+        e.preventDefault(); mEl.value = Number(parts[0]) * 60 + Number(parts[1]); sEl.value = parts[2]; if (isStart) syncEndMin();
+      }
+    });
+  });
+}
+bindTcPair("#dlStartM", "#dlStartS", true);
+bindTcPair("#dlEndM", "#dlEndS", false);
+$("#tcReset").onclick = resetTc;
+function renderDlLog(logs) {
+  const el = $("#dlLog");
+  if (!logs || !logs.length) { el.hidden = true; el.textContent = ""; return; }
+  el.hidden = false;
+  el.textContent = logs.join("\n");
+  el.scrollTop = el.scrollHeight;
+}
+async function pollDlStatus() {
+  try {
+    const r = await fetch("/api/download/status");
+    const st = await r.json();
+    renderDlLog(st.logs);
+    if (st.running) {
+      $("#dlProg").hidden = false;
+      $("#dlErr").hidden = true;
+      setDlBusy(true);
+      $("#dlPhase").textContent = st.phase || "Скачивание...";
+      $("#dlDetail").textContent = st.detail || "";
+      $("#dlFill").style.width = Math.max(5, Math.min(100, st.percent || 0)) + "%";
+      dlPollTimer = setTimeout(pollDlStatus, 350);
+      return;
+    }
+    stopDlPoll();
+    setDlBusy(false);
+    if (st.error) {
+      $("#dlProg").hidden = true;
+      $("#dlErr").textContent = st.error;
+      $("#dlErr").hidden = false;
+      return;
+    }
+    $("#dlProg").hidden = true;
+    if (st.result) {
+      reload(st.result);
+      closeDl();
+      $("#dlUrl").value = ""; $("#dlName").value = "";
+      resetTc();
+      const addedPath = st.added;
+      toast("Скачано: " + (addedPath ? addedPath.split("/").pop() : "готово"));
+      if (addedPath) {
+        const idx = filtered.findIndex(x => x.p === addedPath);
+        if (idx >= 0) openModal(idx);
+      }
+    }
+  } catch (e) {
+    stopDlPoll();
+    setDlBusy(false);
+    $("#dlProg").hidden = true;
+    $("#dlErr").textContent = e.message;
+    $("#dlErr").hidden = false;
+  }
+}
+$("#dlBtn").onclick = () => {
+  if (!SERVER) { toast("Скачивание работает при запуске через «Каталог мемов.bat»"); return; }
+  const folders = [...new Set([...DATA.folders, ...DATA.items.map(i => i.cat)])].sort();
+  const def = folders.find(f => f.startsWith("00")) || folders[0] || "";
+  const prev = $("#dlFolder").value;
+  $("#dlFolder").innerHTML = folders.map(f => `<option ${(prev ? f === prev : f === def) ? "selected" : ""}>${esc(f)}</option>`).join("");
+  $("#dlErr").hidden = true;
+  $("#dlModal").classList.add("open");
+  $("#dlUrl").focus();
+};
+$("#dlClose").onclick = closeDl;
+$("#dlCancel").onclick = closeDl;
+$("#dlModal").addEventListener("click", e => { if (e.target.id === "dlModal") closeDl(); });
+$("#bStartDl").onclick = async () => {
+  if (!SERVER) return;
+  const url = $("#dlUrl").value.trim();
+  if (!url) { $("#dlErr").textContent = "Вставь ссылку на видео"; $("#dlErr").hidden = false; return; }
+  const sSec = readTcSec("#dlStartM", "#dlStartS"), eSec = readTcSec("#dlEndM", "#dlEndS");
+  const hasRange = sSec > 0 || eSec > 0;
+  if (hasRange && (eSec - sSec) < 1) {
+    $("#dlErr").textContent = "Минимальная длина отрезка - 1 секунда";
+    $("#dlErr").hidden = false;
+    return;
+  }
+  $("#dlErr").hidden = true;
+  $("#dlProg").hidden = false;
+  $("#dlPhase").textContent = "Запуск yt-dlp...";
+  $("#dlDetail").textContent = "";
+  $("#dlFill").style.width = "5%";
+  renderDlLog(["[client] отправка запроса на сервер..."]);
+  setDlBusy(true);
+  try {
+    await api("download", {
+      url,
+      folder: $("#dlFolder").value,
+      name: $("#dlName").value.trim(),
+      start: hasRange ? String(sSec) : "",
+      end: hasRange ? String(eSec) : "",
+      audio_only: $("#dlAudio").checked,
+    });
+    pollDlStatus();
+  } catch (e) {
+    setDlBusy(false);
+    $("#dlProg").hidden = true;
+    $("#dlErr").textContent = e.message;
+    $("#dlErr").hidden = false;
+  }
+};
+$("#dlUrl").addEventListener("keydown", e => { if (e.key === "Enter") $("#bStartDl").click(); });
 
 // ---------- дубликаты ----------
 let dupePairs = [];
@@ -742,8 +972,9 @@ document.addEventListener("keydown", e => {
   const typing = /INPUT|SELECT|TEXTAREA/.test(document.activeElement.tagName);
   const open = $("#modal").classList.contains("open");
   const dupesOpen = $("#dupesModal").classList.contains("open");
-  if (e.key === "Escape") { if (dupesOpen) closeDupes(); else if (open) closeModal(); else if (typing) document.activeElement.blur(); return; }
-  if (typing || dupesOpen) return;
+  const dlOpen = $("#dlModal").classList.contains("open");
+  if (e.key === "Escape") { if (dlOpen) closeDl(); else if (dupesOpen) closeDupes(); else if (open) closeModal(); else if (typing) document.activeElement.blur(); return; }
+  if (typing || dupesOpen || dlOpen) return;
   if (open) {
     if (e.key === "ArrowRight" && current < filtered.length - 1) openModal(current + 1);
     else if (e.key === "ArrowLeft" && current > 0) openModal(current - 1);
@@ -766,6 +997,7 @@ if (location.protocol.startsWith("http")) {
     if (r.ok) {
       SERVER = true;
       fetch("/api/rescan/status").then(x => x.json()).then(st => { if (st.running) pollScanStatus(DATA.items.length); }).catch(() => {});
+      fetch("/api/download/status").then(x => x.json()).then(st => { if (st.running) { $("#dlBtn").click(); pollDlStatus(); } }).catch(() => {});
     }
   }).catch(() => {});
 }
