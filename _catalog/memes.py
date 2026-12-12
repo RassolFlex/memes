@@ -71,8 +71,19 @@ def find_ytdlp():
         return None
 
 
+def find_node():
+    exe = shutil.which("node")
+    if exe:
+        return exe
+    for p in (r"C:\Program Files\nodejs\node.exe", r"C:\Program Files (x86)\nodejs\node.exe"):
+        if os.path.isfile(p):
+            return p
+    return None
+
+
 FFMPEG = find_ffmpeg()
 YTDLP = find_ytdlp()
+NODE = find_node()
 
 
 def load_json(path, default):
@@ -637,10 +648,16 @@ def start_download_bg(url, folder, name="", start="", end="", audio_only=False):
             ]
             if FFMPEG:
                 cmd += ["--ffmpeg-location", FFMPEG]
+            if NODE:
+                cmd += ["--js-runtimes", f"node:{NODE}"]
             if audio_only:
                 cmd += ["-x", "--audio-format", "mp3", "--audio-quality", "0"]
             else:
-                cmd += ["-f", "bv*[height<=1080][ext=mp4]+ba[ext=m4a]/b[height<=1080][ext=mp4]/bv*[height<=1080]+ba/b[height<=1080]/b", "--merge-output-format", "mp4"]
+                cmd += [
+                    "-f",
+                    "bv*[height<=1080][vcodec^=avc]+ba[ext=m4a]/bv*[height<=1080][ext=mp4]+ba[ext=m4a]/b[height<=1080][ext=mp4]/bv*[height<=1080]+ba/b[height<=1080]/b",
+                    "--merge-output-format", "mp4",
+                ]
             if t_start is not None or t_end is not None:
                 s_str = f"{t_start:.2f}" if t_start is not None else "0"
                 e_str = f"{t_end:.2f}" if t_end is not None else "inf"
