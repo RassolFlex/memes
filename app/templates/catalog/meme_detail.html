@@ -20,7 +20,8 @@
 <header class="topbar detail-topbar">
   <a href="/" class="logo">Каталог <b>мемов</b></a>
   <a href="/" class="hbtn sm">← В каталог</a>
-  <button type="button" id="detailFiltersBtn" class="hbtn sm detail-filters-btn">☰ Категории</button>
+  <a href="/collections/" class="hbtn sm">📚 Подборки</a>
+  <button type="button" id="detailFiltersBtn" class="hbtn sm detail-filters-btn">☰ Теги</button>
   <div class="detail-topbar-right">
     {% if user_authenticated %}
       <span class="user-chip">
@@ -39,16 +40,20 @@
       <b>Навигация</b>
       <button class="btn primary" id="asideCloseBtn" type="button">✕ Закрыть</button>
     </div>
-    <h3>Категории</h3>
     <div class="flist">
-      <a href="/" class="flink"><span>Все мемы</span><span class="n">{{ sidebar.folder_total }}</span></a>
-      {% for f in sidebar.folders %}
-        <a href="{{ f.url }}" class="flink {% if f.active %}on{% endif %}">
-          <span>{{ f.label }}</span>
-          <span class="n">{{ f.count }}</span>
-        </a>
-      {% endfor %}
+      <a href="/" class="flink"><span>Все мемы</span><span class="n">{{ sidebar.total_memes }}</span></a>
+      <a href="/collections/" class="flink"><span>📚 Подборки</span></a>
     </div>
+    {% for grp in sidebar.tag_groups %}
+      <h3 class="tg-head">
+        <span>{% if grp.color %}<span class="tg-dot" style="background:{{ grp.color }}"></span>{% endif %}{{ grp.name }}</span>
+      </h3>
+      <div class="chips">
+        {% for t in grp.tags %}
+          <a href="{{ t.url }}" class="chip {% if grp.is_system or t.is_auto %}auto{% endif %}" {% if grp.color %}style="--tag-c:{{ grp.color }}"{% endif %}>{{ t.name }} <span class="n">{{ t.count }}</span></a>
+        {% endfor %}
+      </div>
+    {% endfor %}
     <h3>Длительность</h3>
     <div class="chips">
       {% for d in sidebar.durs %}
@@ -61,22 +66,6 @@
         <a href="{{ o.url }}" class="chip">{{ o.label }}</a>
       {% endfor %}
     </div>
-    {% if sidebar.manual_tags %}
-      <h3>Теги</h3>
-      <div class="chips">
-        {% for t in sidebar.manual_tags %}
-          <a href="{{ t.url }}" class="chip">{{ t.name }} <span class="n">{{ t.count }}</span></a>
-        {% endfor %}
-      </div>
-    {% endif %}
-    {% if sidebar.auto_tags %}
-      <h3>Служебные</h3>
-      <div class="chips">
-        {% for t in sidebar.auto_tags %}
-          <a href="{{ t.url }}" class="chip auto">{{ t.name }} <span class="n">{{ t.count }}</span></a>
-        {% endfor %}
-      </div>
-    {% endif %}
   </aside>
 
   <section id="content" class="detail-content">
@@ -103,12 +92,11 @@
         <div class="detail-info">
           <div class="detail-head">
             <h1>{{ title }}</h1>
-            <div class="detail-folder-row">
-              <a href="{{ folder_url }}" class="detail-folder-link">{{ folder_label }}</a>
-              {% if not is_approved %}
+            {% if not is_approved %}
+              <div class="detail-folder-row">
                 <span class="status-pill {{ status }}">{{ status_label }}</span>
-              {% endif %}
-            </div>
+              </div>
+            {% endif %}
           </div>
 
           <dl class="detail-meta-grid">
@@ -200,10 +188,12 @@
               <div class="lbl">Теги</div>
               <div class="chips">
                 {% for tag in manual_tags %}
-                  <a class="chip" href="{{ tag.url }}">{{ tag.name }}</a>
+                  <a class="chip" href="{{ tag.url }}" title="{{ tag.group_name }}" {% if tag.group_color %}style="--tag-c:{{ tag.group_color }}"{% endif %}>
+                    {% if tag.group_color %}<span class="tg-dot sm" style="background:{{ tag.group_color }}"></span>{% endif %}{{ tag.name }}
+                  </a>
                 {% endfor %}
                 {% for tag in auto_tags %}
-                  <a class="chip auto" href="{{ tag.url }}">{{ tag.name }}</a>
+                  <a class="chip auto" href="{{ tag.url }}" title="{{ tag.group_name }}">{{ tag.name }}</a>
                 {% endfor %}
               </div>
             </div>
@@ -252,7 +242,7 @@
                 </div>
                 <div class="meta">
                   <div class="title title-link" title="{{ rel.title }}">{{ rel.title }}</div>
-                  <div class="sub">{{ rel.folder_label }}</div>
+                  {% if rel.tags_str %}<div class="sub">{{ rel.tags_str }}</div>{% endif %}
                 </div>
               </a>
             {% endfor %}
@@ -339,7 +329,6 @@
     showToast(msg);
   }
 
-  // Мобильная шторка сайдбара
   const aside = document.getElementById("aside");
   const openBtn = document.getElementById("detailFiltersBtn");
   const closeBtn = document.getElementById("asideCloseBtn");
@@ -349,7 +338,6 @@
     if (e.key === "Escape" && aside && aside.classList.contains("mob")) aside.classList.remove("mob");
   });
 
-  // Копирование ссылки и имени
   const copyLinkBtn = document.getElementById("copyLinkBtn");
   if (copyLinkBtn) {
     copyLinkBtn.addEventListener("click", () => copyText(copyLinkBtn.dataset.copy || window.location.href, "Ссылка скопирована"));
@@ -359,7 +347,6 @@
     copyNameBtn.addEventListener("click", () => copyText(copyNameBtn.dataset.copy || "", "Имя скопировано"));
   }
 
-  // Обновляем счетчик скачиваний в UI при клике на скачивание
   const dlBtn = document.getElementById("detailDownloadBtn");
   const dlCounter = document.getElementById("detailDownloadsCount");
   if (dlBtn && dlCounter) {
@@ -369,10 +356,6 @@
     });
   }
 
-  // Пятизвездочный рейтинг:
-  // - по умолчанию звезды закрашены на % по общему float-рейтингу
-  // - юзер ставит только целое 1..5, ховер работает только если еще не голосовал
-  // - при клике уже проголосовавшим открывается диалог "Хотите поменять оценку?" -> DELETE
   const rBox = document.getElementById("detailRatingBox");
   const rcModal = document.getElementById("rateConfirmModal");
   const rcText = document.getElementById("rateConfirmText");

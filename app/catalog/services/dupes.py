@@ -15,8 +15,7 @@ def _norm_dupe_name(name: str) -> str:
 def find_duplicates() -> dict:
     memes = list(
         Meme.objects.filter(status=Meme.Status.APPROVED)
-        .select_related("folder")
-        .prefetch_related("meme_tags__tag")
+        .prefetch_related("meme_tags__tag__group")
         .order_by("id")
     )
 

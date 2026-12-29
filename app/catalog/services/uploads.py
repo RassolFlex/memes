@@ -8,10 +8,11 @@ from pathlib import Path
 from django.conf import settings
 from django.utils import timezone
 
-from catalog.models import INBOX_FOLDER_NAME, BackgroundTask, Folder, Meme, slugify_ru
+from catalog.models import BackgroundTask, Meme, slugify_ru
 from catalog.services.media import (
     ALLOWED_MEDIA_EXT,
     VIDEO_EXT,
+    allocate_monthly_path,
     cleanup_orphan_thumb,
     compute_auto_tags,
     compute_orientation,
@@ -28,7 +29,7 @@ from catalog.services.media import (
 )
 
 
-def create_user_upload(uploaded_file, user, *, title: str = "", folder_name: str = "",
+def create_user_upload(uploaded_file, user, *, title: str = "",
                        manual_tags: list[str] | None = None) -> tuple[Meme, BackgroundTask]:
     """
     Сохраняет загруженный файл пользователя в карантин (_uploads/pending/),
@@ -52,7 +53,6 @@ def create_user_upload(uploaded_file, user, *, title: str = "", folder_name: str
 
     clean_title = sanitize_filename(title or os.path.splitext(orig_name)[0], fallback="meme")
     kind = Meme.Kind.VIDEO if ext in VIDEO_EXT else Meme.Kind.AUDIO
-    folder_obj = Folder.get_or_create_by_name(folder_name or INBOX_FOLDER_NAME)
 
     uploads_root = Path(settings.MEMES_UPLOADS_ROOT).resolve()
     pending_dir = uploads_root / "pending"
@@ -92,7 +92,6 @@ def create_user_upload(uploaded_file, user, *, title: str = "", folder_name: str
     meme = Meme.objects.create(
         rel_path=rel_path,
         is_in_uploads=True,
-        folder=folder_obj,
         title=clean_title,
         kind=kind,
         ext=ext,
@@ -107,7 +106,10 @@ def create_user_upload(uploaded_file, user, *, title: str = "", folder_name: str
         added_at=date.today(),
     )
     clean_tags = sorted({t.strip().lower() for t in (manual_tags or []) if t.strip()})
-    auto = compute_auto_tags(rel_path, clean_title, meme.duration, kind, "", False, folder_obj.name)
+    auto = compute_auto_tags(
+        rel_path, clean_title, meme.duration, kind, "", False,
+        has_manual_tags=bool(clean_tags),
+    )
     meme.sync_tags(manual_tags=clean_tags, auto_tags=auto)
 
     task = BackgroundTask.objects.create(
@@ -123,7 +125,7 @@ def create_user_upload(uploaded_file, user, *, title: str = "", folder_name: str
 
 def run_process_upload_task(task: BackgroundTask) -> dict:
     meme_id = (task.payload or {}).get("meme_id")
-    meme = Meme.objects.select_related("folder").filter(pk=meme_id).first()
+    meme = Meme.objects.filter(pk=meme_id).first()
     if not meme:
         raise ValueError("Загруженный мем не найден")
 
@@ -161,19 +163,19 @@ def run_process_upload_task(task: BackgroundTask) -> dict:
             task.append_log(f"[whisper] ошибка: {exc}")
 
     meme.save()
+    has_manual = bool(meme.get_manual_tag_names())
     auto = compute_auto_tags(
         meme.rel_path, meme.title, meme.duration, meme.kind,
-        meme.transcript, bool(meme.audio_rel_path), meme.folder.name,
+        meme.transcript, bool(meme.audio_rel_path), has_manual_tags=has_manual,
     )
     meme.sync_tags(auto_tags=auto)
     task.update_progress(phase="Готово", percent=100, current=meme.title)
     return {"meme_id": meme.id, "title": meme.title, "status": meme.status}
 
 
-def approve_meme(meme: Meme, admin_user, *, folder_name: str | None = None, title: str | None = None,
+def approve_meme(meme: Meme, admin_user, *, title: str | None = None,
                  manual_tags: list[str] | None = None, transcript: str | None = None) -> Meme:
-    """Одобряет загруженный мем и переносит файл из карантина _uploads в выбранную папку каталога."""
-    folder_obj = Folder.get_or_create_by_name(folder_name) if folder_name else meme.folder
+    """Одобряет загруженный мем и переносит файл из карантина _uploads в media/YYYY/MM/."""
     new_title = sanitize_filename(title) if (title and title.strip()) else meme.title
 
     if meme.is_in_uploads:
@@ -181,18 +183,15 @@ def approve_meme(meme: Meme, admin_user, *, folder_name: str | None = None, titl
         if not src_path.is_file():
             raise FileNotFoundError("Исходный файл загрузки отсутствует на диске")
         media_root = Path(settings.MEMES_MEDIA_ROOT).resolve()
-        target_dir = safe_join(media_root, folder_obj.name)
-        target_dir.mkdir(parents=True, exist_ok=True)
-
         ext = meme.ext or src_path.suffix.lower()
-        dst_path = safe_join(media_root, f"{folder_obj.name}/{new_title}{ext}")
-        idx = 2
-        while dst_path.exists():
-            dst_path = safe_join(media_root, f"{folder_obj.name}/{new_title} ({idx}){ext}")
-            idx += 1
-
+        dst_path, rel_path = allocate_monthly_path(
+            media_root,
+            new_title,
+            ext,
+            dt=meme.added_at or date.today(),
+        )
         shutil.move(str(src_path), str(dst_path))
-        meme.rel_path = dst_path.relative_to(media_root).as_posix()
+        meme.rel_path = rel_path
         meme.is_in_uploads = False
         meme.title = dst_path.stem
         st = dst_path.stat()
@@ -201,7 +200,6 @@ def approve_meme(meme: Meme, admin_user, *, folder_name: str | None = None, titl
     else:
         meme.title = new_title
 
-    meme.folder = folder_obj
     meme.slug = slugify_ru(meme.title, fallback="meme", max_length=180)
     if transcript is not None:
         meme.transcript = transcript.strip()
@@ -212,9 +210,10 @@ def approve_meme(meme: Meme, admin_user, *, folder_name: str | None = None, titl
     meme.moderated_at = timezone.now()
     meme.save()
 
+    effective_manual = manual_tags if manual_tags is not None else meme.get_manual_tag_names()
     auto = compute_auto_tags(
         meme.rel_path, meme.title, meme.duration, meme.kind,
-        meme.transcript, bool(meme.audio_rel_path), folder_obj.name,
+        meme.transcript, bool(meme.audio_rel_path), has_manual_tags=bool(effective_manual),
     )
     meme.sync_tags(manual_tags=manual_tags, auto_tags=auto)
     return meme

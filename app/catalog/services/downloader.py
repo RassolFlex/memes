@@ -10,19 +10,20 @@ from pathlib import Path
 
 from django.conf import settings
 
-from catalog.models import INBOX_FOLDER_NAME, BackgroundTask, Folder, Meme
+from catalog.models import BackgroundTask, Meme
 from catalog.services.media import (
     ALLOWED_MEDIA_EXT,
     NOWIN,
     VIDEO_EXT,
+    allocate_monthly_path,
     compute_auto_tags,
     compute_orientation,
     find_ffmpeg,
     find_node,
     find_ytdlp,
     make_thumb,
+    monthly_rel_dir,
     probe,
-    safe_join,
     sanitize_filename,
     thumb_dhash,
     thumb_filename_for,
@@ -53,28 +54,26 @@ def parse_timecode(s: str | None) -> float | None:
     return sec
 
 
-def validate_download_payload(url: str, folder: str, name: str = "", start: str = "", end: str = "",
-                              audio_only: bool = False) -> dict:
+def validate_download_payload(url: str, name: str = "", start: str = "", end: str = "",
+                              audio_only: bool = False, tags: list[str] | None = None) -> dict:
     if not find_ytdlp():
         raise RuntimeError("yt-dlp не найден на сервере")
     clean_url = validate_public_url(url)
-    clean_folder = (folder or "").strip() or INBOX_FOLDER_NAME
-    if re.search(r'[<>:"/\\|?*]', clean_folder):
-        raise ValueError("Недопустимые символы в имени папки")
-    safe_join(settings.MEMES_MEDIA_ROOT, f"{clean_folder}/test.mp4")
 
     t_start = parse_timecode(start)
     t_end = parse_timecode(end)
     if t_start is not None and t_end is not None and (t_end - t_start) < 1.0:
         raise ValueError("Минимальная длина отрезка - 1 секунда")
 
+    clean_tags = sorted({str(t).strip().lower() for t in (tags or []) if str(t).strip()})
+
     return {
         "url": clean_url,
-        "folder": clean_folder,
         "name": (name or "").strip(),
         "start": t_start,
         "end": t_end,
         "audio_only": bool(audio_only),
+        "tags": clean_tags,
     }
 
 
@@ -87,19 +86,21 @@ def run_download_task(task: BackgroundTask) -> dict:
     ffmpeg = find_ffmpeg()
     node = find_node()
     url = payload["url"]
-    folder_name = payload["folder"]
     custom_name = payload.get("name", "")
     t_start = payload.get("start")
     t_end = payload.get("end")
     audio_only = bool(payload.get("audio_only", False))
+    manual_tags = [str(t).strip().lower() for t in (payload.get("tags") or []) if str(t).strip()]
     timeout_sec = int(task.timeout_seconds or settings.TASK_TIMEOUT_DOWNLOAD_SEC)
 
     media_root = Path(settings.MEMES_MEDIA_ROOT).resolve()
     thumbs_root = Path(settings.MEMES_THUMBS_ROOT).resolve()
+    media_root.mkdir(parents=True, exist_ok=True)
     thumbs_root.mkdir(parents=True, exist_ok=True)
     tmp_parent = Path(settings.MEMES_UPLOADS_ROOT).resolve()
     tmp_parent.mkdir(parents=True, exist_ok=True)
     tmp_dir = Path(tempfile.mkdtemp(prefix="_dl_", dir=str(tmp_parent)))
+    today = date.today()
 
     try:
         cmd = list(ytdlp) + [
@@ -130,7 +131,7 @@ def run_download_task(task: BackgroundTask) -> dict:
         cmd.append(url)
 
         task.append_log(f"[init] yt-dlp: {' '.join(ytdlp)}")
-        task.append_log(f"[init] папка: {folder_name} | режим: {'только звук (mp3)' if audio_only else 'видео (mp4)'}")
+        task.append_log(f"[init] каталог: {monthly_rel_dir(today)} | режим: {'только звук (mp3)' if audio_only else 'видео (mp4)'}")
         if t_start is not None or t_end is not None:
             end_lbl = f"{t_end:.2f}s" if t_end is not None else "конец"
             task.append_log(f"[init] отрезок: {t_start if t_start is not None else 0:.2f}s - {end_lbl}")
@@ -188,16 +189,9 @@ def run_download_task(task: BackgroundTask) -> dict:
         ext = src_file.suffix.lower()
 
         base_name = sanitize_filename(custom_name) if custom_name else sanitize_filename(src_file.stem)
-        target_dir = safe_join(media_root, folder_name)
-        target_dir.mkdir(parents=True, exist_ok=True)
-        dst_file = safe_join(media_root, f"{folder_name}/{base_name}{ext}")
-        idx = 2
-        while dst_file.exists():
-            dst_file = safe_join(media_root, f"{folder_name}/{base_name} ({idx}){ext}")
-            idx += 1
+        dst_file, rel_path = allocate_monthly_path(media_root, base_name, ext, dt=today)
 
         shutil.move(str(src_file), str(dst_file))
-        rel_path = dst_file.relative_to(media_root).as_posix()
         task.append_log(f"[file] сохранен: {rel_path}")
 
         task.update_progress(phase="Превью и метаданные...", percent=96, current=dst_file.name)
@@ -227,12 +221,10 @@ def run_download_task(task: BackgroundTask) -> dict:
         except Exception as exc:
             task.append_log(f"[whisper] ошибка: {exc}")
 
-        folder_obj = Folder.get_or_create_by_name(folder_name)
         title = dst_file.stem
         meme = Meme.objects.create(
             rel_path=rel_path,
             is_in_uploads=False,
-            folder=folder_obj,
             title=title,
             kind=kind,
             ext=ext,
@@ -249,10 +241,13 @@ def run_download_task(task: BackgroundTask) -> dict:
             source_url=url,
             uploaded_by=task.created_by,
             status=Meme.Status.APPROVED,
-            added_at=date.today(),
+            added_at=today,
         )
-        auto = compute_auto_tags(rel_path, title, meme.duration, kind, meme.transcript, False, folder_obj.name)
-        meme.sync_tags(manual_tags=[], auto_tags=auto)
+        auto = compute_auto_tags(
+            rel_path, title, meme.duration, kind, meme.transcript,
+            False, has_manual_tags=bool(manual_tags),
+        )
+        meme.sync_tags(manual_tags=manual_tags, auto_tags=auto)
 
         task.append_log("[done] каталог обновлен")
         task.update_progress(phase="Готово", percent=100, current=dst_file.name)

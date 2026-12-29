@@ -1,0 +1,277 @@
+{% load static %}<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{ meta_title }}</title>
+<meta name="description" content="{{ meta_description }}">
+{% if not is_indexable %}<meta name="robots" content="noindex, nofollow">{% endif %}
+<link rel="canonical" href="{{ canonical_url }}">
+<meta property="og:type" content="website">
+<meta property="og:title" content="{{ meta_title }}">
+<meta property="og:description" content="{{ meta_description }}">
+<meta property="og:url" content="{{ canonical_url }}">
+{% if cover_abs_url %}<meta property="og:image" content="{{ cover_abs_url }}">{% endif %}
+<meta property="og:site_name" content="Каталог мемов">
+<link rel="stylesheet" href="{% static 'catalog/app.css' %}">
+<script type="application/ld+json">{{ json_ld_safe|safe }}</script>
+</head>
+<body
+  class="page-detail"
+  data-local-mode="{{ local_mode|yesno:'true,false' }}"
+  data-can-reveal="{{ can_reveal_in_explorer|yesno:'true,false' }}"
+  data-collection-id="{{ collection.id }}"
+>
+<header class="topbar detail-topbar">
+  <a href="/" class="logo">Каталог <b>мемов</b></a>
+  <a href="/" class="hbtn sm">← В каталог</a>
+  <a href="/collections/" class="hbtn sm">📚 Подборки</a>
+  <button type="button" id="soundBtn" class="hbtn sm" title="Звук при наведении (S)">🔇 Звук</button>
+  <button type="button" id="detailFiltersBtn" class="hbtn sm detail-filters-btn">☰ Теги</button>
+  <div class="detail-topbar-right">
+    {% if user_authenticated %}
+      <span class="user-chip">
+        <span>{{ user_username }}</span>
+        {% if is_admin %}<span class="role-badge">admin</span>{% endif %}
+      </span>
+    {% else %}
+      <a href="/?login=1" class="hbtn sm primary-hbtn">Войти</a>
+    {% endif %}
+  </div>
+</header>
+
+<main>
+  <aside id="aside">
+    <div class="aside-mob-head">
+      <b>Навигация</b>
+      <button class="btn primary" id="asideCloseBtn" type="button">✕ Закрыть</button>
+    </div>
+    <div class="flist">
+      <a href="/" class="flink"><span>Все мемы</span><span class="n">{{ sidebar.total_memes }}</span></a>
+      <a href="/collections/" class="flink on"><span>📚 Подборки</span></a>
+    </div>
+    {% for grp in sidebar.tag_groups %}
+      <h3 class="tg-head">
+        <span>{% if grp.color %}<span class="tg-dot" style="background:{{ grp.color }}"></span>{% endif %}{{ grp.name }}</span>
+      </h3>
+      <div class="chips">
+        {% for t in grp.tags %}
+          <a href="{{ t.url }}" class="chip {% if grp.is_system or t.is_auto %}auto{% endif %}" {% if grp.color %}style="--tag-c:{{ grp.color }}"{% endif %}>{{ t.name }} <span class="n">{{ t.count }}</span></a>
+        {% endfor %}
+      </div>
+    {% endfor %}
+    <h3>Длительность</h3>
+    <div class="chips">
+      {% for d in sidebar.durs %}
+        <a href="{{ d.url }}" class="chip">{{ d.label }}</a>
+      {% endfor %}
+    </div>
+    <h3>Ориентация</h3>
+    <div class="chips">
+      {% for o in sidebar.orients %}
+        <a href="{{ o.url }}" class="chip">{{ o.label }}</a>
+      {% endfor %}
+    </div>
+  </aside>
+
+  <section id="content" class="detail-content">
+    <div class="detail-wrap">
+      <nav class="breadcrumbs" aria-label="Навигация">
+        <a href="/">Каталог мемов</a>
+        <span>/</span>
+        <a href="/collections/">Подборки</a>
+        <span>/</span>
+        <span>{{ h1 }}</span>
+      </nav>
+
+      <header class="col-hero">
+        <div class="col-hero-top">
+          <div>
+            <h1>{{ h1 }}</h1>
+            <div class="col-meta-pills">
+              <span class="status-pill approved" id="colCountPill">{{ memes_count }} мемов</span>
+              {% if collection.is_editorial %}
+                <span class="status-pill running">Редакционная · {{ collection.get_mode_display }}</span>
+              {% elif collection.owner %}
+                <span class="status-pill running">Автор: {{ collection.owner.username }}</span>
+              {% endif %}
+              {% if collection.visibility != "public" %}
+                <span class="status-pill pending">{{ collection.get_visibility_display }}</span>
+              {% endif %}
+            </div>
+          </div>
+          <div class="row">
+            <button type="button" class="btn" id="copyColLinkBtn" data-copy="{{ canonical_url }}">🔗 Копировать ссылку</button>
+            {% if is_admin %}
+              <a class="btn primary" href="{{ admin_change_url }}" target="_blank" rel="noopener">⚙ SEO и правила в Admin</a>
+            {% endif %}
+          </div>
+        </div>
+
+        {% if collection.intro_text %}
+          <div class="col-seo-intro">{{ collection.intro_text|linebreaks }}</div>
+        {% endif %}
+      </header>
+
+      {% if meme_cards %}
+        <div class="grid col-meme-grid" id="colMemeGrid">
+          {% for m in meme_cards %}
+            <div class="card col-meme-card" tabindex="0" data-i="{{ forloop.counter0 }}" data-meme-id="{{ m.id }}">
+              <div class="thumb">
+                {% if m.kind == "audio" %}
+                  <div class="audio-ph">🔊</div>
+                {% elif m.thumb_url %}
+                  <img class="bg" src="{{ m.thumb_url }}" alt="" loading="lazy">
+                  <img class="fg" src="{{ m.thumb_url }}" alt="{{ m.title }}" loading="lazy">
+                {% else %}
+                  <video class="fg" src="{{ m.media_url }}#t=0.5" preload="metadata" muted></video>
+                {% endif %}
+                {% if m.is_gs %}<span class="badge l">GS</span>{% endif %}
+                {% if m.duration_str %}<span class="badge">{{ m.duration_str }}</span>{% endif %}
+                <div class="prog"></div>
+              </div>
+              <div class="meta">
+                <div class="col-card-title-row">
+                  <a class="title title-link" href="{{ m.page_url }}" title="{{ m.title }}">{{ m.title }}</a>
+                  {% if can_edit and collection.mode == "manual" %}
+                    <button type="button" class="col-rm-btn" data-col-rm="{{ m.id }}" title="Убрать из подборки">✕</button>
+                  {% endif %}
+                </div>
+                {% if m.tags_str %}<div class="sub">{{ m.tags_str }}</div>{% endif %}
+                <div class="card-stats">
+                  <span title="Просмотры">👁 {{ m.views_count }}</span>
+                  <span title="Скачивания">⬇ {{ m.downloads_count }}</span>
+                  {% if m.rating_count %}<span class="cstar" title="Рейтинг">★ {{ m.rating_avg }} ({{ m.rating_count }})</span>{% endif %}
+                </div>
+              </div>
+            </div>
+          {% endfor %}
+        </div>
+      {% else %}
+        <div class="empty">В этой подборке пока нет мемов.</div>
+      {% endif %}
+
+      {% if collection.bottom_text %}
+        <article class="col-seo-bottom">{{ collection.bottom_text|linebreaks }}</article>
+      {% endif %}
+    </div>
+  </section>
+</main>
+
+<!-- Модальное окно просмотра мема (как на главной) -->
+<div class="modal" id="modal">
+  <div class="mbox">
+    <div class="mplayer" id="mplayer"><button class="mclose" id="mclose" title="Закрыть (Esc)">✕</button></div>
+    <div class="mside">
+      <div>
+        <h2 id="mtitle"><a id="mtitleLink" class="mtitle-link" href="#"></a></h2>
+        <div class="sub" id="msub"></div>
+        <div class="mstats" id="mstats">
+          <span class="mstat" title="Просмотры">👁 <b id="mViews">0</b></span>
+          <span class="mstat" title="Скачивания">⬇ <b id="mDownloads">0</b></span>
+        </div>
+      </div>
+
+      <div class="rating-box" id="mRatingBox">
+        <div class="lbl">Рейтинг</div>
+        <div class="rating-row">
+          <div class="stars-meter" id="mStars" role="group" aria-label="Оценка мема">
+            <span class="stars-bg" aria-hidden="true">★★★★★</span>
+            <span class="stars-fg" id="mStarsFill" aria-hidden="true">★★★★★</span>
+            <div class="stars-hit">
+              <button type="button" data-star="1" aria-label="1 звезда"></button>
+              <button type="button" data-star="2" aria-label="2 звезды"></button>
+              <button type="button" data-star="3" aria-label="3 звезды"></button>
+              <button type="button" data-star="4" aria-label="4 звезды"></button>
+              <button type="button" data-star="5" aria-label="5 звезд"></button>
+            </div>
+          </div>
+          <span class="rating-summary" id="mRatingSummary">Нет оценок</span>
+        </div>
+        <div class="rating-hint" id="mRatingHint"></div>
+      </div>
+
+      <div id="msourceBox" class="admin-only" hidden>
+        <div class="lbl">Источник (админ)</div>
+        <a id="msource" class="msource" target="_blank" rel="noopener noreferrer"></a>
+      </div>
+
+      <div id="mtextPublicBox" hidden>
+        <div class="lbl">Что говорят</div>
+        <div class="mtext-ro" id="mtextPublic"></div>
+      </div>
+      <div id="mtextAdminBox" class="admin-only" hidden>
+        <div class="lbl">Что говорят (для поиска)</div>
+        <textarea id="mtext" class="field mtext" rows="3" placeholder="Слова из ролика..."></textarea>
+        <div class="row" style="margin-top:6px">
+          <button class="btn" id="bSaveText" type="button">Сохранить текст</button>
+          <button class="btn" id="bRetranscribe" type="button" title="Запустить Whisper с автоопределением языка">🎙 Перераспознать</button>
+        </div>
+      </div>
+
+      <div class="mactions">
+        <div class="mactions-main">
+          <a class="btn primary maction-dl" id="bDownloadFile" download>⬇ Скачать</a>
+          <a class="btn page-link maction-page" id="bPageLink" href="#">🔗 Страница мема</a>
+        </div>
+        <button class="btn full local-admin-only" id="bReveal" type="button" hidden title="Открыть папку с выделенным файлом (E)">📂 В проводнике</button>
+      </div>
+
+      <div class="mcol-box auth-only" id="mColBox" hidden>
+        <div class="lbl" style="margin:0">В коллекцию (1 клик)</div>
+        <div class="mcol-chips" id="mColChips"></div>
+        <form class="mcol-quick" id="mColQuickForm">
+          <input class="field" id="mColQuickName" placeholder="Новая коллекция...">
+          <button class="btn sm" type="submit">+</button>
+        </form>
+      </div>
+
+      <div>
+        <div class="lbl">Теги</div>
+        <div class="chips tagedit" id="mtags"></div>
+        <div class="tag-add-row admin-only" id="tagAddRow" hidden>
+          <input class="field" id="tagInput" list="tagList" placeholder="Добавить тег и Enter">
+          <select class="field" id="tagNewGroup" title="Группа для нового тега"></select>
+        </div>
+        <datalist id="tagList"></datalist>
+        <div class="chips" id="mauto" style="margin-top:6px"></div>
+      </div>
+
+      <div class="admin-only" id="mMoveBox" hidden>
+        <div class="lbl">Название и управление</div>
+        <input class="field" id="mname" placeholder="Название мема">
+        <div class="row" style="margin-top:6px; justify-content:space-between">
+          <button class="btn" id="bMove" type="button">Сохранить название</button>
+          <button class="btn danger" id="bDelete" type="button" title="Удалить мем (Delete)">🗑 Удалить</button>
+        </div>
+      </div>
+
+      <div class="mnav" id="mnavHint">← → соседний мем · Esc закрыть</div>
+    </div>
+  </div>
+</div>
+
+<!-- Окно подтверждения смены оценки -->
+<div class="modal" id="rateConfirmModal">
+  <div class="dlbox" style="width:min(380px, 100%)">
+    <div class="dhead-inline">
+      <h2>Хотите поменять оценку?</h2>
+      <button class="btn" id="rateConfirmClose" type="button">✕</button>
+    </div>
+    <div class="hint" id="rateConfirmText" style="margin:0">Прошлая оценка будет удалена, после чего можно поставить новую.</div>
+    <div class="row" style="justify-content:flex-end; margin-top:4px">
+      <button class="btn" id="rateConfirmNo" type="button">Нет</button>
+      <button class="btn primary" id="rateConfirmYes" type="button">Да</button>
+    </div>
+  </div>
+</div>
+
+<div class="toast" id="toast"></div>
+
+<script id="col-items-data" type="application/json">{{ items_json_safe|safe }}</script>
+<script id="initial-user-data" type="application/json">{{ initial_user_json_safe|safe }}</script>
+<script id="col-tag-groups-data" type="application/json">{{ all_tag_groups_json_safe|safe }}</script>
+<script id="col-all-tags-data" type="application/json">{{ all_tags_json_safe|safe }}</script>
+<script src="{% static 'catalog/collection_detail.js' %}"></script>
+</body>
+</html>

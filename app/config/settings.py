@@ -36,6 +36,7 @@ def env_list(name: str, default: list[str]) -> list[str]:
 
 DEBUG = env_bool("DEBUG", False)
 LOCAL_MODE = env_bool("LOCAL_MODE", False)
+LAUNCHED_VIA_BAT = env_bool("LAUNCHED_VIA_BAT", False)
 AUTO_START_WORKER = False if IS_TESTING else env_bool("AUTO_START_WORKER", False)
 
 SECRET_KEY = os.getenv("SECRET_KEY") or (
@@ -168,8 +169,8 @@ CSRF_COOKIE_SAMESITE = "Lax"
 SESSION_COOKIE_SECURE = env_bool("SESSION_COOKIE_SECURE", not DEBUG and not LOCAL_MODE)
 CSRF_COOKIE_SECURE = env_bool("CSRF_COOKIE_SECURE", not DEBUG and not LOCAL_MODE)
 
-# Хранилище медиа, превью и загрузок пользователей
-MEMES_MEDIA_ROOT = Path(os.getenv("MEMES_MEDIA_ROOT", str(BASE_DIR))).resolve()
+# Хранилище медиа (media/YYYY/MM/мем.mp4), превью и загрузок пользователей
+MEMES_MEDIA_ROOT = Path(os.getenv("MEMES_MEDIA_ROOT", str(BASE_DIR / "media"))).resolve()
 MEMES_THUMBS_ROOT = Path(os.getenv("MEMES_THUMBS_ROOT", str(BASE_DIR / "_catalog" / "thumbs"))).resolve()
 MEMES_UPLOADS_ROOT = Path(os.getenv("MEMES_UPLOADS_ROOT", str(BASE_DIR / "_uploads"))).resolve()
 MEMES_LEGACY_DIR = Path(os.getenv("MEMES_LEGACY_DIR", str(BASE_DIR / "_catalog"))).resolve()

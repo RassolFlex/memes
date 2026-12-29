@@ -83,7 +83,7 @@ def claim_next_task() -> BackgroundTask | None:
 
 def _run_transcribe_task(task: BackgroundTask) -> dict:
     meme_id = (task.payload or {}).get("meme_id")
-    meme = Meme.objects.select_related("folder").filter(pk=meme_id).first()
+    meme = Meme.objects.filter(pk=meme_id).first()
     if not meme:
         raise ValueError("Мем не найден")
     full = meme_abs_path(meme)
@@ -96,9 +96,10 @@ def _run_transcribe_task(task: BackgroundTask) -> dict:
     meme.transcript = text
     meme.transcript_checked = True
     meme.save(update_fields=["transcript", "transcript_checked", "updated_at"])
+    has_manual = bool(meme.get_manual_tag_names())
     auto = compute_auto_tags(
         meme.rel_path, meme.title, meme.duration, meme.kind,
-        text, bool(meme.audio_rel_path), meme.folder.name,
+        text, bool(meme.audio_rel_path), has_manual_tags=has_manual,
     )
     meme.sync_tags(auto_tags=auto)
     task.update_progress(phase="Готово", percent=100, current=meme.title)

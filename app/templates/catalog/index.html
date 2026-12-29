@@ -8,24 +8,24 @@
 </head>
 <body
   data-local-mode="{{ local_mode|yesno:'true,false' }}"
+  data-can-reveal="{{ can_reveal_in_explorer|yesno:'true,false' }}"
   data-max-upload-mb="{{ max_upload_size_mb }}"
   data-max-upload-sec="{{ max_upload_duration_sec }}"
 >
 <header class="topbar">
-  <div class="logo">Каталог <b>мемов</b></div>
+  <a href="/" class="logo" id="logoLink">Каталог <b>мемов</b></a>
+  <a href="/collections/" class="hbtn sm" title="Тематические подборки и коллекции">📚 Подборки</a>
   <div class="search">
     <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><circle cx="11" cy="11" r="7"/><path d="m20 20-4-4"/></svg>
     <input id="q" type="search" placeholder="Поиск по фразе, тегу, словам из ролика..." autocomplete="off">
-    <kbd>/</kbd>
   </div>
   <div class="top-controls">
     <select id="sort" class="hbtn" title="Сортировка">
-      <option value="cat">По категориям</option>
-      <option value="name">По имени</option>
       <option value="new">Сначала новые</option>
       <option value="popular">По просмотрам</option>
       <option value="downloads">По скачиваниям</option>
       <option value="rating">По рейтингу</option>
+      <option value="name">По имени</option>
       <option value="short">Сначала короткие</option>
       <option value="long">Сначала длинные</option>
     </select>
@@ -46,13 +46,15 @@
 
 <!-- Вторая компактная панель инструментов: только для авторизованных / админов -->
 <nav class="toolbar auth-only" id="actionToolbar" hidden>
+  <button id="collectionsBtn" class="hbtn sm auth-only" hidden title="Мои коллекции и редакционные подборки">⭐ Коллекции</button>
   <button id="uploadBtn" class="hbtn sm auth-only" hidden title="Загрузить свой мем на премодерацию">⬆ Загрузить</button>
   <button id="myUploadsBtn" class="hbtn sm auth-only" hidden title="Статус твоих загрузок">📁 Мои загрузки</button>
   <span class="tb-sep admin-only" hidden></span>
   <button id="dlBtn" class="hbtn sm admin-only" hidden title="Скачать мем по ссылке (yt-dlp)">⬇ По ссылке</button>
+  <button id="tagsAdminBtn" class="hbtn sm admin-only" hidden title="Управление тегами и группами тегов">🏷 Теги и группы</button>
   <button id="modBtn" class="hbtn sm admin-only" hidden title="Очередь премодерации">🛡 Модерация <span class="pill" id="modBadge" hidden>0</span></button>
   <button id="dupesBtn" class="hbtn sm admin-only" hidden title="Найти возможные дубликаты">👯 Дубли</button>
-  <button id="rescanBtn" class="hbtn sm admin-only" hidden title="Пересканировать папки">⟳ Обновить</button>
+  <button id="rescanBtn" class="hbtn sm admin-only" hidden title="Пересканировать хранилище media/">⟳ Обновить</button>
   <button id="tasksBtn" class="hbtn sm admin-only" hidden title="Очередь фоновых задач">⚙ Задачи</button>
   <a id="djangoAdminLink" href="/admin/" target="_blank" rel="noopener" class="hbtn sm admin-only" hidden title="Открыть админ-панель Django">Django Admin</a>
 </nav>
@@ -63,17 +65,16 @@
       <b>Фильтры</b>
       <button class="btn primary" id="asideCloseBtn" type="button">✓ Показать</button>
     </div>
-    <h3>Категории</h3>
-    <div class="flist" id="folders"></div>
+    <div class="aside-tools">
+      <a id="clearTags" hidden>сбросить теги</a>
+      <a id="asideManageTags" class="admin-only" hidden title="Редактировать теги и группы">⚙ настроить</a>
+    </div>
+    <div id="tagGroups"></div>
+    <p class="hint">Клик - показать с тегом. Второй клик - исключить (например, убрать мат). Третий - снять.</p>
     <h3>Длительность</h3>
     <div class="chips" id="durs"></div>
     <h3>Ориентация</h3>
     <div class="chips" id="orients"></div>
-    <h3>Теги <a id="clearTags">сбросить</a></h3>
-    <div class="chips" id="tags"></div>
-    <p class="hint">Клик - показать только с тегом. Второй клик - исключить тег (например, убрать мат). Третий - снять.</p>
-    <h3>Служебные</h3>
-    <div class="chips" id="autotags"></div>
   </aside>
 
   <section id="content">
@@ -84,6 +85,13 @@
       </div>
       <div class="scanbar-track"><div class="scanbar-fill" id="scanFill"></div></div>
     </div>
+    <section class="featured-strip" id="featuredCollections" hidden>
+      <div class="featured-head">
+        <h2>Подборки</h2>
+        <a href="/collections/">Все подборки →</a>
+      </div>
+      <div class="featured-row" id="featuredCollectionsRow"></div>
+    </section>
     <div class="status"><span id="count"></span><span class="active" id="active"></span></div>
     <div class="grid" id="grid"></div>
     <div class="pager" id="pager" hidden>
@@ -148,36 +156,164 @@
       </div>
 
       <!-- Основные действия -->
-      <div class="row">
-        <a class="btn primary" id="bDownloadFile" download>⬇ Скачать</a>
-        <a class="btn" id="bPageLink" href="#">🔗 Страница мема</a>
-        <button class="btn" id="bCopyName">Копировать имя</button>
-        <button class="btn local-admin-only" id="bCopyPath" hidden title="Путь к файлу в буфер (C)">📋 Путь</button>
-        <button class="btn local-admin-only" id="bReveal" hidden title="Открыть папку с выделенным файлом (E)">📂 В проводнике</button>
-        <button class="btn local-admin-only" id="bOpen" hidden title="Открыть в системном плеере">▶ В плеере</button>
+      <div class="mactions">
+        <div class="mactions-main">
+          <a class="btn primary maction-dl" id="bDownloadFile" download>⬇ Скачать</a>
+          <a class="btn page-link maction-page" id="bPageLink" href="#">🔗 Страница мема</a>
+        </div>
+        <button class="btn full local-admin-only" id="bReveal" hidden title="Открыть папку с выделенным файлом (E)">📂 В проводнике</button>
+      </div>
+
+      <!-- Добавить в коллекцию в 1 клик (авторизованные пользователи) -->
+      <div class="mcol-box auth-only" id="mColBox" hidden>
+        <div class="lbl" style="margin:0">В коллекцию (1 клик)</div>
+        <div class="mcol-chips" id="mColChips"></div>
+        <form class="mcol-quick" id="mColQuickForm">
+          <input class="field" id="mColQuickName" placeholder="Новая коллекция...">
+          <button class="btn sm" type="submit">+</button>
+        </form>
       </div>
 
       <!-- Теги -->
       <div>
         <div class="lbl">Теги</div>
         <div class="chips tagedit" id="mtags"></div>
-        <input class="field admin-only" id="tagInput" list="tagList" placeholder="Добавить тег и Enter" style="margin-top:6px" hidden>
+        <div class="tag-add-row admin-only" id="tagAddRow" hidden>
+          <input class="field" id="tagInput" list="tagList" placeholder="Добавить тег и Enter">
+          <select class="field" id="tagNewGroup" title="Группа для нового тега"></select>
+        </div>
         <datalist id="tagList"></datalist>
         <div class="chips" id="mauto" style="margin-top:6px"></div>
       </div>
 
-      <!-- Папка, имя, удаление: только для админа -->
+      <!-- Название и удаление: только для админа -->
       <div class="admin-only" id="mMoveBox" hidden>
-        <div class="lbl">Папка и имя файла</div>
-        <select class="field" id="mfolder"></select>
-        <input class="field" id="mname" style="margin-top:6px">
+        <div class="lbl">Название и управление</div>
+        <input class="field" id="mname" placeholder="Название мема">
         <div class="row" style="margin-top:6px; justify-content:space-between">
-          <button class="btn" id="bMove">Сохранить папку и имя</button>
+          <button class="btn" id="bMove">Сохранить название</button>
           <button class="btn danger" id="bDelete" title="Удалить мем (Delete)">🗑 Удалить</button>
         </div>
       </div>
 
       <div class="mnav" id="mnavHint">← → соседний мем · Esc закрыть</div>
+    </div>
+  </div>
+</div>
+
+<!-- Модальное окно коллекций и редакционных подборок -->
+<div class="modal" id="collectionsModal">
+  <div class="dbox">
+    <div class="dhead">
+      <div>
+        <h2>Коллекции и подборки</h2>
+        <div class="sub" id="collectionsSub">Личные коллекции и умные SEO-подборки</div>
+      </div>
+      <div class="row">
+        <div class="tabs">
+          <button class="tab on" id="colTabMine" type="button">Мои коллекции</button>
+          <button class="tab admin-only" id="colTabEditorial" type="button" hidden>Редакционные (SEO)</button>
+        </div>
+        <button class="btn" id="collectionsClose" type="button">✕ Закрыть</button>
+      </div>
+    </div>
+    <div class="dbody">
+      <div id="colPanelMine">
+        <form id="colNewMineForm" class="ta-create-row">
+          <input class="field" id="colNewMineTitle" placeholder="Название новой коллекции..." required style="flex:1 1 200px">
+          <select class="field" id="colNewMineVis" style="flex:0 1 150px">
+            <option value="private">Приватная</option>
+            <option value="unlisted">По ссылке</option>
+            <option value="public">Публичная</option>
+          </select>
+          <button class="btn primary" type="submit">+ Создать</button>
+        </form>
+        <div class="ta-list" id="colMineList"></div>
+      </div>
+
+      <div id="colPanelEditorial" hidden>
+        <form id="colNewEdForm" class="ta-create-row" style="flex-direction:column; align-items:stretch">
+          <div class="row" style="width:100%">
+            <input class="field" id="colEdTitle" placeholder="Название подборки (напр. Топ мемы за декабрь 2026)" required style="flex:1 1 220px">
+            <select class="field" id="colEdMode" style="flex:0 1 180px">
+              <option value="smart">Умная (по правилам)</option>
+              <option value="hybrid">Гибридная (правила + закреп)</option>
+              <option value="manual">Ручная</option>
+            </select>
+            <select class="field" id="colEdVis" style="flex:0 1 140px">
+              <option value="public">Публичная</option>
+              <option value="unlisted">По ссылке</option>
+              <option value="private">Приватная</option>
+            </select>
+            <label class="dlchk"><input type="checkbox" id="colEdFeatured" checked> На главной</label>
+          </div>
+          <div class="col-rules-grid" id="colEdRulesWrap">
+            <input class="field" id="colEdRuleTags" placeholder="Теги (через запятую)">
+            <input class="field" id="colEdRuleExclude" placeholder="Исключить теги (напр. мат)">
+            <input class="field" id="colEdRuleMonth" placeholder="Месяц YYYY-MM (напр. 2026-12)">
+            <input class="field" id="colEdRuleQ" placeholder="Поиск по слову (q)">
+            <select class="field" id="colEdRuleSort">
+              <option value="popular">Сорт: по просмотрам</option>
+              <option value="rating">Сорт: по рейтингу</option>
+              <option value="downloads">Сорт: по скачиваниям</option>
+              <option value="new">Сорт: сначала новые</option>
+              <option value="short">Сорт: короткие</option>
+              <option value="name">Сорт: по имени</option>
+            </select>
+            <input class="field" id="colEdRuleLimit" type="number" min="1" max="500" placeholder="Лимит (напр. 50)">
+          </div>
+          <div class="row" style="justify-content:space-between">
+            <input class="field" id="colEdIntro" placeholder="Короткое вводное описание (для SEO-текстов открой Django Admin)" style="flex:1 1 240px">
+            <button class="btn primary" type="submit">+ Создать подборку</button>
+          </div>
+        </form>
+        <div class="ta-list" id="colEditorialList"></div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- Модальное окно управления тегами и группами (is_staff / admin) -->
+<div class="modal" id="tagsAdminModal">
+  <div class="dbox">
+    <div class="dhead">
+      <div>
+        <h2>Теги и группы тегов</h2>
+        <div class="sub" id="tagsAdminSub">Смена групп, переименование и создание новых групп прямо на сайте</div>
+      </div>
+      <div class="row">
+        <div class="tabs">
+          <button class="tab on" id="taTabTags" type="button">Теги</button>
+          <button class="tab" id="taTabGroups" type="button">Группы</button>
+        </div>
+        <button class="btn" id="tagsAdminClose" type="button">✕ Закрыть</button>
+      </div>
+    </div>
+    <div class="dbody">
+      <div id="taPanelTags">
+        <div class="ta-toolbar">
+          <input class="field" id="taSearch" placeholder="Поиск тега..." style="flex:1 1 180px">
+          <select class="field" id="taFilterGroup" style="flex:0 1 190px"></select>
+        </div>
+        <form id="taNewTagForm" class="ta-create-row">
+          <input class="field" id="taNewTagName" placeholder="Новый тег (например: коты)" required style="flex:1 1 180px">
+          <select class="field" id="taNewTagGroup" style="flex:0 1 190px"></select>
+          <button class="btn primary" type="submit">+ Добавить тег</button>
+        </form>
+        <div class="ta-list" id="taTagsList"></div>
+      </div>
+
+      <div id="taPanelGroups" hidden>
+        <form id="taNewGroupForm" class="ta-create-row">
+          <input class="field" id="taNewGrpName" placeholder="Название новой группы" required style="flex:1 1 160px">
+          <input class="field ta-color" id="taNewGrpColor" type="color" value="#ffb020" title="Цвет группы">
+          <input class="field" id="taNewGrpOrder" type="number" value="50" title="Порядок" style="width:74px">
+          <label class="dlchk"><input type="checkbox" id="taNewGrpSidebar" checked> В сайдбаре</label>
+          <label class="dlchk"><input type="checkbox" id="taNewGrpSystem"> Служебная</label>
+          <button class="btn primary" type="submit">+ Создать группу</button>
+        </form>
+        <div class="ta-list" id="taGroupsList"></div>
+      </div>
     </div>
   </div>
 </div>
@@ -232,10 +368,6 @@
         <input class="field" id="upTitle" placeholder="Если пусто - возьмет имя файла">
       </div>
       <div>
-        <div class="lbl">Предлагаемая папка</div>
-        <select class="field" id="upFolder"></select>
-      </div>
-      <div>
         <div class="lbl">Теги через запятую (необязательно)</div>
         <input class="field" id="upTags" placeholder="например: кот, шок, смех">
       </div>
@@ -287,18 +419,18 @@
       <h2>Скачать мем по ссылке</h2>
       <button class="btn" id="dlClose">✕</button>
     </div>
-    <div class="dlinfo">Максимальное качество видео - <b>1080p MP4 (H.264)</b>.</div>
+    <div class="dlinfo">Максимальное качество видео - <b>1080p MP4 (H.264)</b>. Файл сохранится в <b>media/YYYY/MM/</b>.</div>
     <div>
       <div class="lbl">Ссылка (YouTube, TikTok, Reels, VK, Twitch и др.)</div>
       <input class="field" id="dlUrl" type="url" placeholder="https://..." autocomplete="off">
     </div>
     <div>
-      <div class="lbl">Папка назначения</div>
-      <select class="field" id="dlFolder"></select>
+      <div class="lbl">Название (необязательно)</div>
+      <input class="field" id="dlName" placeholder="Если пусто - возьмет название ролика">
     </div>
     <div>
-      <div class="lbl">Имя файла (необязательно)</div>
-      <input class="field" id="dlName" placeholder="Если пусто - возьмет название ролика">
+      <div class="lbl">Теги через запятую (необязательно)</div>
+      <input class="field" id="dlTags" placeholder="например: смех, фильм/сериал">
     </div>
     <div>
       <div class="lbl">Отрезок по времени (мин : сек · 0:00 - 0:00 = все видео)</div>

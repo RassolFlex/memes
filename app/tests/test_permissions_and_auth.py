@@ -5,7 +5,7 @@ from datetime import date
 from django.contrib.auth import get_user_model
 from django.test import TestCase, override_settings
 
-from catalog.models import Folder, Meme
+from catalog.models import Meme, Tag, TagGroup
 
 User = get_user_model()
 
@@ -14,10 +14,9 @@ class PermissionsAndAuthTests(TestCase):
     def setUp(self):
         self.admin = User.objects.create_superuser("boss", "boss@example.com", "StrongPass123!")
         self.regular = User.objects.create_user("viewer", "viewer@example.com", "StrongPass123!")
-        self.folder = Folder.get_or_create_by_name("Шок и пиздец")
+        self.groups = TagGroup.ensure_defaults()
         self.meme = Meme.objects.create(
-            rel_path="Шок и пиздец/Test Meme.mp4",
-            folder=self.folder,
+            rel_path="2026/12/Test Meme.mp4",
             title="Test Meme",
             kind=Meme.Kind.VIDEO,
             ext=".mp4",
@@ -26,12 +25,13 @@ class PermissionsAndAuthTests(TestCase):
             width=1920,
             height=1080,
             orientation=Meme.Orientation.HORIZONTAL,
-            audio_rel_path="Шок и пиздец/Test Meme.wav",
+            audio_rel_path="2026/12/Test Meme.wav",
             source_url="https://www.youtube.com/watch?v=secret_admin_source",
             status=Meme.Status.APPROVED,
             added_at=date.today(),
         )
         self.meme.sync_tags(manual_tags=["шок"], auto_tags=[])
+        self.tag_shock = Tag.objects.get(name="шок")
 
     def test_register_login_logout_flow(self):
         r = self.client.post(
@@ -83,7 +83,7 @@ class PermissionsAndAuthTests(TestCase):
         self.client.force_login(self.admin)
         item_admin = self.client.get("/api/catalog").json()["items"][0]
         self.assertEqual(item_admin["source"], "https://www.youtube.com/watch?v=secret_admin_source")
-        self.assertEqual(item_admin["rel_path"], "Шок и пиздец/Test Meme.mp4")
+        self.assertEqual(item_admin["rel_path"], "2026/12/Test Meme.mp4")
         self.assertEqual(item_admin["audio_name"], "Test Meme.wav")
 
     def test_admin_endpoints_reject_guests_and_regular_users(self):
@@ -91,15 +91,21 @@ class PermissionsAndAuthTests(TestCase):
             (f"/api/admin/memes/{self.meme.id}/tags", {"tags": ["a"]}),
             (f"/api/admin/memes/{self.meme.id}/text", {"text": "abc"}),
             (f"/api/admin/memes/{self.meme.id}/retranscribe", {}),
-            (f"/api/admin/memes/{self.meme.id}/move", {"folder": self.folder.name, "name": "New"}),
+            (f"/api/admin/memes/{self.meme.id}/rename", {"name": "New"}),
             (f"/api/admin/memes/{self.meme.id}/delete", {}),
+            ("/api/admin/tag-groups", {"name": "Хак"}),
+            (f"/api/admin/tag-groups/{self.groups['mood'].id}", {"name": "Хак"}),
+            (f"/api/admin/tag-groups/{self.groups['mood'].id}/delete", {}),
+            ("/api/admin/tags", {"name": "новый"}),
+            (f"/api/admin/tags/{self.tag_shock.id}", {"name": "другой"}),
+            (f"/api/admin/tags/{self.tag_shock.id}/delete", {}),
             ("/api/admin/rescan", {}),
-            ("/api/admin/download", {"url": "https://www.youtube.com/watch?v=123", "folder": self.folder.name}),
+            ("/api/admin/download", {"url": "https://www.youtube.com/watch?v=123"}),
             ("/api/admin/dupes/ignore", {"a_id": 1, "b_id": 2}),
             (f"/api/admin/moderation/{self.meme.id}/approve", {}),
             (f"/api/admin/moderation/{self.meme.id}/reject", {"note": "no"}),
         ]
-        get_endpoints = ["/api/admin/tasks", "/api/admin/dupes", "/api/admin/moderation"]
+        get_endpoints = ["/api/admin/tasks", "/api/admin/dupes", "/api/admin/moderation", "/api/admin/tag-groups"]
 
         # Гость -> 401
         for url, payload in post_endpoints:
@@ -135,6 +141,14 @@ class PermissionsAndAuthTests(TestCase):
         r_admin = self.client.get("/admin/catalog/meme/")
         self.assertEqual(r_admin.status_code, 200)
         self.assertContains(r_admin, "Test Meme")
+
+        r_tg_admin = self.client.get("/admin/catalog/taggroup/")
+        self.assertEqual(r_tg_admin.status_code, 200)
+        self.assertContains(r_tg_admin, "Настроение")
+
+        r_t_admin = self.client.get("/admin/catalog/tag/")
+        self.assertEqual(r_t_admin.status_code, 200)
+        self.assertContains(r_t_admin, "шок")
 
         # Обычный пользователь не пускается в Django Admin
         self.client.force_login(self.regular)

@@ -5,7 +5,84 @@ from pathlib import Path
 from django.conf import settings
 from django.urls import reverse
 
-from .models import BackgroundTask, Meme, slugify_ru
+from .models import BackgroundTask, Collection, Meme, MemeTag, Tag, TagGroup, slugify_ru
+
+
+def serialize_tag_group(group: TagGroup, *, tags_count: int | None = None) -> dict:
+    data = {
+        "id": group.id,
+        "name": group.name,
+        "slug": group.slug,
+        "description": group.description or "",
+        "color": group.color or "",
+        "sort_order": group.sort_order,
+        "is_system": group.is_system,
+        "show_in_sidebar": group.show_in_sidebar,
+    }
+    if tags_count is not None:
+        data["tags_count"] = int(tags_count)
+    return data
+
+
+def serialize_tag(tag: Tag, *, usage_count: int | None = None) -> dict:
+    grp = tag.group if tag.group_id else None
+    data = {
+        "id": tag.id,
+        "name": tag.name,
+        "slug": tag.slug,
+        "group_id": grp.id if grp else None,
+        "group_slug": grp.slug if grp else "",
+        "group_name": grp.name if grp else "",
+        "group_color": grp.color if grp else "",
+        "is_system": bool(grp.is_system) if grp else False,
+    }
+    if usage_count is not None:
+        data["count"] = int(usage_count)
+    return data
+
+
+def _extract_meme_tags(meme: Meme):
+    prefetched = getattr(meme, "_prefetched_objects_cache", {})
+    if "meme_tags" in prefetched:
+        mts = list(meme.meme_tags.all())
+    else:
+        mts = list(
+            MemeTag.objects.filter(meme=meme)
+            .select_related("tag__group")
+        )
+
+    manual_tags: list[str] = []
+    auto_tags: list[str] = []
+    tag_items: list[dict] = []
+
+    mts.sort(
+        key=lambda mt: (
+            mt.tag.group.is_system if mt.tag.group_id else False,
+            mt.tag.group.sort_order if mt.tag.group_id else 999,
+            mt.tag.name,
+        )
+    )
+    for mt in mts:
+        t = mt.tag
+        grp = t.group if t.group_id else None
+        if mt.is_manual:
+            manual_tags.append(t.name)
+        if mt.is_auto:
+            auto_tags.append(t.name)
+        tag_items.append({
+            "id": t.id,
+            "name": t.name,
+            "slug": t.slug,
+            "group_id": grp.id if grp else None,
+            "group_slug": grp.slug if grp else "",
+            "group_name": grp.name if grp else "",
+            "group_color": grp.color if grp else "",
+            "is_manual": mt.is_manual,
+            "is_auto": mt.is_auto,
+        })
+    manual_tags.sort()
+    auto_tags.sort()
+    return manual_tags, auto_tags, tag_items
 
 
 def serialize_meme(meme: Meme, *, for_admin: bool = False, include_owner_details: bool = False,
@@ -15,38 +92,23 @@ def serialize_meme(meme: Meme, *, for_admin: bool = False, include_owner_details
     ВАЖНО: Поля `source`, `rel_path`, `full_path`, `audio_rel_path`, `dhash`, `moderated_by`
     НИКОГДА не отдаются обычным пользователям и гостям.
     """
-    if manual_tags is None or auto_tags is None:
-        m_tags = []
-        a_tags = []
-        # Используем prefetched meme_tags если они подгружены
-        prefetched = getattr(meme, "_prefetched_objects_cache", {})
-        if "meme_tags" in prefetched:
-            for mt in meme.meme_tags.all():
-                if mt.is_manual:
-                    m_tags.append(mt.tag.name)
-                if mt.is_auto:
-                    a_tags.append(mt.tag.name)
-            m_tags.sort()
-            a_tags.sort()
-        else:
-            m_tags = meme.get_manual_tag_names()
-            a_tags = meme.get_auto_tag_names()
-        manual_tags = m_tags
-        auto_tags = a_tags
+    m_tags, a_tags, tag_items = _extract_meme_tags(meme)
+    if manual_tags is not None:
+        m_tags = manual_tags
+    if auto_tags is not None:
+        a_tags = auto_tags
 
     data = {
         "id": meme.id,
         "slug": meme.slug or slugify_ru(meme.title, fallback="meme", max_length=180),
         "page_url": meme.get_absolute_url(),
         "name": meme.title,
-        "cat": meme.folder.name,
-        "cat_label": meme.folder.label,
-        "cat_slug": meme.folder.slug,
         "kind": meme.kind,
         "ext": meme.ext,
         "orient": meme.orientation,
-        "tags": manual_tags,
-        "auto": auto_tags,
+        "tags": m_tags,
+        "auto": a_tags,
+        "tag_items": tag_items,
         "added": meme.added_at.isoformat() if meme.added_at else "",
         "text": meme.transcript or "",
         "dur": meme.duration,
@@ -106,4 +168,47 @@ def serialize_task(task: BackgroundTask, *, include_logs: bool = True) -> dict:
     }
     if include_logs:
         data["logs"] = task.logs.splitlines() if task.logs else []
+    return data
+
+
+def serialize_collection(
+    collection: Collection,
+    *,
+    memes_count: int | None = None,
+    cover_thumb_url: str = "",
+    for_owner_or_admin: bool = False,
+    for_admin: bool = False,
+    contains_meme: bool | None = None,
+    item_role: str = "",
+) -> dict:
+    data = {
+        "id": collection.id,
+        "title": collection.title,
+        "slug": collection.slug,
+        "page_url": collection.get_absolute_url(),
+        "mode": collection.mode,
+        "mode_label": collection.get_mode_display(),
+        "visibility": collection.visibility,
+        "visibility_label": collection.get_visibility_display(),
+        "is_editorial": collection.is_editorial,
+        "is_featured": collection.is_featured,
+        "sort_order": collection.sort_order,
+        "h1": collection.effective_h1,
+        "intro_text": collection.intro_text or "",
+        "owner_username": collection.owner.username if collection.owner_id else "",
+        "memes_count": int(memes_count) if memes_count is not None else 0,
+        "cover_thumb_url": cover_thumb_url or "",
+        "updated_at": collection.updated_at.isoformat() if collection.updated_at else "",
+    }
+    if contains_meme is not None:
+        data["contains_meme"] = bool(contains_meme)
+        data["item_role"] = item_role
+    if for_owner_or_admin or for_admin:
+        data["owner_id"] = collection.owner_id
+    if for_admin:
+        data["rules"] = collection.rules or {}
+        data["raw_h1"] = collection.h1 or ""
+        data["meta_title"] = collection.meta_title or ""
+        data["meta_description"] = collection.meta_description or ""
+        data["bottom_text"] = collection.bottom_text or ""
     return data

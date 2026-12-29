@@ -6,7 +6,7 @@ from pathlib import Path
 from django.contrib.auth import get_user_model
 from django.test import TestCase, override_settings
 
-from catalog.models import Folder, Meme
+from catalog.models import Meme
 
 User = get_user_model()
 
@@ -17,18 +17,12 @@ class CatalogSearchAndStreamingTests(TestCase):
         self.addCleanup(self.tmp.cleanup)
         self.media_root = Path(self.tmp.name)
 
-        self.f1 = Folder.get_or_create_by_name("Приветствия и начало")
-        self.f2 = Folder.get_or_create_by_name("Шок и пиздец")
-
-        (self.media_root / self.f1.name).mkdir(parents=True)
-        (self.media_root / self.f2.name).mkdir(parents=True)
-
-        f1_path = self.media_root / self.f1.name / "Привет друг.mp4"
+        (self.media_root / "2026" / "12").mkdir(parents=True)
+        f1_path = self.media_root / "2026" / "12" / "Привет друг.mp4"
         f1_path.write_bytes(b"0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ")
 
         self.m1 = Meme.objects.create(
-            rel_path=f"{self.f1.name}/Привет друг.mp4",
-            folder=self.f1,
+            rel_path="2026/12/Привет друг.mp4",
             title="Привет друг",
             kind=Meme.Kind.VIDEO,
             ext=".mp4",
@@ -44,8 +38,7 @@ class CatalogSearchAndStreamingTests(TestCase):
         self.m1.sync_tags(manual_tags=["добро"], auto_tags=["короткий"])
 
         self.m2 = Meme.objects.create(
-            rel_path=f"{self.f2.name}/Жесткий мат.mp4",
-            folder=self.f2,
+            rel_path="2026/12/Жесткий мат.mp4",
             title="Жесткий мат",
             kind=Meme.Kind.VIDEO,
             ext=".mp4",
@@ -65,7 +58,6 @@ class CatalogSearchAndStreamingTests(TestCase):
         self.pending = Meme.objects.create(
             rel_path="pending/secret.mp4",
             is_in_uploads=True,
-            folder=self.f1,
             title="Секретная загрузка",
             kind=Meme.Kind.VIDEO,
             ext=".mp4",

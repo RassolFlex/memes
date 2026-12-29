@@ -7,12 +7,13 @@ import shutil
 import socket
 import subprocess
 import sys
+from datetime import date
 from pathlib import Path
 from urllib.parse import urlparse
 
 from django.conf import settings
 
-from catalog.models import INBOX_FOLDER_NAME, Meme, folder_label
+from catalog.models import Meme, UNSORTED_TAG_NAME
 
 VIDEO_EXT = {".mp4", ".mov", ".webm", ".mkv", ".m4v", ".avi", ".gif"}
 AUDIO_EXT = {".wav", ".mp3", ".m4a", ".ogg", ".flac", ".aac", ".opus"}
@@ -107,6 +108,37 @@ def sanitize_filename(name: str, fallback: str = "meme") -> str:
     s = re.sub(r'[<>:"/\\|?*\r\n\t]+', " ", name or "")
     s = re.sub(r"\s+", " ", s).strip(" .")
     return s[:120] or fallback
+
+
+def monthly_rel_dir(dt: date | None = None) -> str:
+    d = dt or date.today()
+    return f"{d.year:04d}/{d.month:02d}"
+
+
+def allocate_monthly_path(media_root: Path, base_name: str, ext: str, dt: date | None = None) -> tuple[Path, str]:
+    """Выделяет уникальный путь media_root/YYYY/MM/<name><ext> и создает папку при необходимости."""
+    root = Path(media_root).resolve()
+    ym_dir = monthly_rel_dir(dt)
+    target_dir = safe_join(root, ym_dir)
+    target_dir.mkdir(parents=True, exist_ok=True)
+    clean_base = sanitize_filename(base_name, fallback="meme")
+    clean_ext = (ext or "").lower()
+    dst = safe_join(root, f"{ym_dir}/{clean_base}{clean_ext}")
+    idx = 2
+    while dst.exists():
+        dst = safe_join(root, f"{ym_dir}/{clean_base} ({idx}){clean_ext}")
+        idx += 1
+    rel_path = dst.relative_to(root).as_posix()
+    return dst, rel_path
+
+
+def parse_date_from_rel_path(rel_path: str) -> date | None:
+    parts = (rel_path or "").replace("\\", "/").strip("/").split("/")
+    if len(parts) >= 3 and re.fullmatch(r"\d{4}", parts[0]) and re.fullmatch(r"\d{2}", parts[1]):
+        year, month = int(parts[0]), int(parts[1])
+        if 1990 <= year <= 2100 and 1 <= month <= 12:
+            return date(year, month, 1)
+    return None
 
 
 def validate_public_url(url: str) -> str:
@@ -294,7 +326,7 @@ def compute_orientation(w: int | None, h: int | None, kind: str) -> str:
 
 def compute_auto_tags(rel_path: str, title: str, duration: float | None, kind: str,
                       text: str = "", has_audio_track: bool = False,
-                      folder_name: str = "") -> list[str]:
+                      has_manual_tags: bool = False) -> list[str]:
     tags = []
     if MAT_RE.search(title or "") or (text and MAT_RE.search(text)):
         tags.append("мат")
@@ -312,8 +344,8 @@ def compute_auto_tags(rel_path: str, title: str, duration: float | None, kind: s
         tags.append("длинный")
     elif 0 < d <= 3:
         tags.append("короткий")
-    if folder_label(folder_name or rel_path or "").startswith(INBOX_FOLDER_NAME):
-        tags.append("не разобрано")
+    if not has_manual_tags:
+        tags.append(UNSORTED_TAG_NAME)
     if has_audio_track:
         tags.append("есть аудиодорожка")
     return tags

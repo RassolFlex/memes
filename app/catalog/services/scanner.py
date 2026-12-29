@@ -1,4 +1,4 @@
-"""Инкрементальное сканирование медиа-папок и синхронизация с БД."""
+"""Инкрементальное сканирование помесячного хранилища (media/YYYY/MM/) и синхронизация с БД."""
 import os
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date
@@ -7,15 +7,15 @@ from pathlib import Path
 from django.conf import settings
 from django.db import transaction
 
-from catalog.models import BackgroundTask, Folder, Meme, slugify_ru
+from catalog.models import BackgroundTask, Meme, TagGroup, slugify_ru
 from catalog.services.media import (
     AUDIO_EXT,
     VIDEO_EXT,
     cleanup_orphan_thumb,
     compute_auto_tags,
     compute_orientation,
-    list_disk_folders,
     make_thumb,
+    parse_date_from_rel_path,
     probe,
     thumb_dhash,
     thumb_filename_for,
@@ -26,7 +26,7 @@ from catalog.services.media import (
 
 def scan_catalog(task: BackgroundTask | None = None, log=None, run_whisper: bool = True) -> dict:
     """
-    Сканирует MEMES_MEDIA_ROOT и синхронизирует папки/мемы с БД:
+    Сканирует MEMES_MEDIA_ROOT (media/YYYY/MM/...) и синхронизирует мемы с БД:
     - новые и изменившиеся файлы (по size/mtime) прогоняются через ffmpeg + thumb + dHash
     - переименованные/перенесенные файлы сохраняют свои теги, текст речи, дату и source_url
     - удаленные с диска файлы убираются из БД (не трогая pending/rejected загрузки в _uploads!)
@@ -34,7 +34,9 @@ def scan_catalog(task: BackgroundTask | None = None, log=None, run_whisper: bool
     """
     media_root = Path(settings.MEMES_MEDIA_ROOT).resolve()
     thumbs_root = Path(settings.MEMES_THUMBS_ROOT).resolve()
+    media_root.mkdir(parents=True, exist_ok=True)
     thumbs_root.mkdir(parents=True, exist_ok=True)
+    TagGroup.ensure_defaults()
 
     def _log(msg: str):
         if log:
@@ -46,13 +48,7 @@ def scan_catalog(task: BackgroundTask | None = None, log=None, run_whisper: bool
         if task:
             task.update_progress(phase=phase, done=done, total=total, current=current)
 
-    _prog("Сканирование папок", 0, 0, "")
-
-    # 1) Синхронизируем папки с диска
-    disk_folders = list_disk_folders(media_root)
-    folder_map: dict[str, Folder] = {}
-    for fname in disk_folders:
-        folder_map[fname] = Folder.get_or_create_by_name(fname)
+    _prog("Сканирование хранилища", 0, 0, "")
 
     raw_files = list(walk_media(media_root))
     by_stem: dict[str, list[tuple[str, str]]] = {}
@@ -72,10 +68,10 @@ def scan_catalog(task: BackgroundTask | None = None, log=None, run_whisper: bool
     present_rels = {rel for rel, _, _, _ in primary_files}
     existing_by_rel = {
         m.rel_path: m
-        for m in Meme.objects.filter(is_in_uploads=False).select_related("folder")
+        for m in Meme.objects.filter(is_in_uploads=False)
     }
 
-    # 2) Определяем, какие файлы нужно просканировать через ffmpeg
+    # Определяем, какие файлы нужно просканировать через ffmpeg
     stats: dict[str, os.stat_result] = {}
     todo: list[tuple[str, str, str]] = []
     for rel, ext, kind, _ in primary_files:
@@ -112,7 +108,7 @@ def scan_catalog(task: BackgroundTask | None = None, log=None, run_whisper: bool
                 if idx % 20 == 0 or idx == len(todo):
                     _log(f"  {idx}/{len(todo)}")
 
-    # 3) Переносим метаданные за переименованными/перенесенными файлами (orphans)
+    # Переносим метаданные за переименованными/перенесенными файлами (orphans)
     orphans = {rel: m for rel, m in existing_by_rel.items() if rel not in present_rels}
     new_rels = [rel for rel, _, _, _ in primary_files if rel not in existing_by_rel]
     rel_to_item = {rel: (ext, kind, audio_rel) for rel, ext, kind, audio_rel in primary_files}
@@ -123,7 +119,6 @@ def scan_catalog(task: BackgroundTask | None = None, log=None, run_whisper: bool
     today = date.today()
 
     with transaction.atomic():
-        # Сначала пытаемся сопоставить новые пути с исчезнувшими (rename / move)
         matched_new: set[str] = set()
         for rel in new_rels:
             st = stats[rel]
@@ -140,14 +135,10 @@ def scan_catalog(task: BackgroundTask | None = None, log=None, run_whisper: bool
             if match_rel:
                 meme = orphans.pop(match_rel)
                 ext, kind, audio_rel = rel_to_item[rel]
-                folder_name = rel.split("/")[0] if "/" in rel else "Без папки"
-                folder = folder_map.get(folder_name) or Folder.get_or_create_by_name(folder_name)
-                folder_map[folder_name] = folder
                 info = probed.get(rel, {})
                 old_thumb = meme.thumb
 
                 meme.rel_path = rel
-                meme.folder = folder
                 meme.title = os.path.splitext(os.path.basename(rel))[0]
                 meme.slug = slugify_ru(meme.title, fallback="meme", max_length=180)
                 meme.ext = ext
@@ -167,8 +158,10 @@ def scan_catalog(task: BackgroundTask | None = None, log=None, run_whisper: bool
                 meme.save()
                 if old_thumb and old_thumb != meme.thumb:
                     cleanup_orphan_thumb(old_thumb, exclude_meme_id=meme.pk)
+                has_manual = bool(meme.get_manual_tag_names())
                 auto = compute_auto_tags(
-                    rel, meme.title, meme.duration, kind, meme.transcript, bool(audio_rel), folder.name
+                    rel, meme.title, meme.duration, kind, meme.transcript,
+                    bool(audio_rel), has_manual_tags=has_manual,
                 )
                 meme.sync_tags(auto_tags=auto)
                 existing_by_rel[rel] = meme
@@ -187,9 +180,6 @@ def scan_catalog(task: BackgroundTask | None = None, log=None, run_whisper: bool
         for rel, ext, kind, audio_rel in primary_files:
             if rel in matched_new:
                 continue
-            folder_name = rel.split("/")[0] if "/" in rel else "Без папки"
-            folder = folder_map.get(folder_name) or Folder.get_or_create_by_name(folder_name)
-            folder_map[folder_name] = folder
             title = os.path.splitext(os.path.basename(rel))[0]
             st = stats[rel]
             info = probed.get(rel)
@@ -202,7 +192,6 @@ def scan_catalog(task: BackgroundTask | None = None, log=None, run_whisper: bool
                 meme = Meme.objects.create(
                     rel_path=rel,
                     is_in_uploads=False,
-                    folder=folder,
                     title=title,
                     kind=kind,
                     ext=ext,
@@ -215,10 +204,12 @@ def scan_catalog(task: BackgroundTask | None = None, log=None, run_whisper: bool
                     thumb=info.get("thumb") or "",
                     dhash=info.get("dhash") or "",
                     audio_rel_path=audio_rel,
-                    added_at=today,
+                    added_at=parse_date_from_rel_path(rel) or today,
                     status=Meme.Status.APPROVED,
                 )
-                auto = compute_auto_tags(rel, title, dur, kind, "", bool(audio_rel), folder.name)
+                auto = compute_auto_tags(
+                    rel, title, dur, kind, "", bool(audio_rel), has_manual_tags=False
+                )
                 meme.sync_tags(manual_tags=[], auto_tags=auto)
                 existing_by_rel[rel] = meme
                 added_count += 1
@@ -245,17 +236,18 @@ def scan_catalog(task: BackgroundTask | None = None, log=None, run_whisper: bool
                         cleanup_orphan_thumb(old_thumb, exclude_meme_id=meme.pk)
                 if changed:
                     meme.save()
+                    has_manual = bool(meme.get_manual_tag_names())
                     auto = compute_auto_tags(
-                        rel, meme.title, meme.duration, kind, meme.transcript, bool(audio_rel), folder.name
+                        rel, meme.title, meme.duration, kind, meme.transcript,
+                        bool(audio_rel), has_manual_tags=has_manual,
                     )
                     meme.sync_tags(auto_tags=auto)
 
-    # 4) Распознавание речи Whisper для непроверенных файлов
+    # Распознавание речи Whisper для непроверенных файлов
     transcribed_count = 0
     if run_whisper:
         need = list(
             Meme.objects.filter(is_in_uploads=False, transcript_checked=False)
-            .select_related("folder")
             .order_by("rel_path")
         )
         if need:
@@ -277,9 +269,10 @@ def scan_catalog(task: BackgroundTask | None = None, log=None, run_whisper: bool
                 meme.transcript = text
                 meme.transcript_checked = True
                 meme.save(update_fields=["transcript", "transcript_checked", "updated_at"])
+                has_manual = bool(meme.get_manual_tag_names())
                 auto = compute_auto_tags(
                     meme.rel_path, meme.title, meme.duration, meme.kind,
-                    text, bool(meme.audio_rel_path), meme.folder.name,
+                    text, bool(meme.audio_rel_path), has_manual_tags=has_manual,
                 )
                 meme.sync_tags(auto_tags=auto)
                 transcribed_count += 1

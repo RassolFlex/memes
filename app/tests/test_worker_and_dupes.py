@@ -7,7 +7,7 @@ from unittest.mock import patch
 from django.test import TestCase, override_settings
 from django.utils import timezone
 
-from catalog.models import BackgroundTask, Folder, IgnoredDupePair, Meme
+from catalog.models import BackgroundTask, IgnoredDupePair, Meme
 from catalog.services.dupes import find_duplicates
 from catalog.services.media import validate_public_url
 from catalog.services.scanner import scan_catalog
@@ -57,14 +57,13 @@ class WorkerDupesAndScannerTests(TestCase):
             )
 
     def test_dupes_detection_and_ignore(self):
-        f = Folder.get_or_create_by_name("Смех и ирония")
         m1 = Meme.objects.create(
-            rel_path=f"{f.name}/Мем один.mp4", folder=f, title="Мем один",
+            rel_path="2026/12/Мем один.mp4", title="Мем один",
             kind=Meme.Kind.VIDEO, ext=".mp4", size=50000, duration=5.0,
             dhash="0f0f0f0f0f0f0f0f", status=Meme.Status.APPROVED,
         )
         m2 = Meme.objects.create(
-            rel_path=f"{f.name}/Мем два.mp4", folder=f, title="Мем два",
+            rel_path="2026/12/Мем два.mp4", title="Мем два",
             kind=Meme.Kind.VIDEO, ext=".mp4", size=50000, duration=5.1,
             dhash="0f0f0f0f0f0f0f0e", status=Meme.Status.APPROVED,
         )
@@ -92,7 +91,7 @@ class WorkerDupesAndScannerTests(TestCase):
         # Выполнение задачи сканирования через воркер
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            (root / "Приветствия и начало").mkdir()
+            (root / "2026" / "12").mkdir(parents=True)
             with override_settings(MEMES_MEDIA_ROOT=root, MEMES_THUMBS_ROOT=root / "_thumbs"):
                 t = enqueue_task(BackgroundTask.TaskType.SCAN)
                 done = run_worker_once()
@@ -103,10 +102,10 @@ class WorkerDupesAndScannerTests(TestCase):
     def test_scanner_preserves_metadata_on_rename_and_move(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            d1 = root / "Новые (разобрать)"
-            d2 = root / "Смех и ирония"
-            d1.mkdir()
-            d2.mkdir()
+            d1 = root / "2026" / "11"
+            d2 = root / "2026" / "12"
+            d1.mkdir(parents=True)
+            d2.mkdir(parents=True)
             src = d1 / "Смешной ролик.mp4"
             src.write_bytes(b"UNIQUE_CONTENT_1234567890")
 
@@ -117,10 +116,14 @@ class WorkerDupesAndScannerTests(TestCase):
             ):
                 scan_catalog(run_whisper=False)
                 meme = Meme.objects.get(title="Смешной ролик")
+                self.assertEqual(meme.added_at.isoformat(), "2026-11-01")
+                self.assertIn("не разобрано", meme.get_auto_tag_names())
+
                 meme.source_url = "https://example.com/orig"
                 meme.transcript = "привет мир"
                 meme.save()
                 meme.sync_tags(manual_tags=["смех"])
+                self.assertNotIn("не разобрано", meme.get_auto_tag_names())
 
                 # Переносим и переименовываем файл на диске
                 dst = d2 / "Переименованный.mp4"
@@ -131,7 +134,7 @@ class WorkerDupesAndScannerTests(TestCase):
                 self.assertEqual(Meme.objects.count(), 1)
                 meme.refresh_from_db()
                 self.assertEqual(meme.title, "Переименованный")
-                self.assertEqual(meme.folder.name, "Смех и ирония")
+                self.assertEqual(meme.rel_path, "2026/12/Переименованный.mp4")
                 self.assertEqual(meme.source_url, "https://example.com/orig")
                 self.assertEqual(meme.transcript, "привет мир")
                 self.assertEqual(meme.get_manual_tag_names(), ["смех"])

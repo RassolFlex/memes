@@ -23,6 +23,7 @@ __pycache__/
 .venv/
 venv/
 _uploads/
+media/
 .pgdata/
 staticfiles/
 *.sqlite3

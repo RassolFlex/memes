@@ -1,0 +1,155 @@
+{% load static %}<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Подборки мемов - Каталог мемов</title>
+<meta name="description" content="{{ meta_description }}">
+<link rel="canonical" href="{{ canonical_url }}">
+<meta property="og:type" content="website">
+<meta property="og:title" content="Подборки мемов - Каталог мемов">
+<meta property="og:description" content="{{ meta_description }}">
+<meta property="og:url" content="{{ canonical_url }}">
+<meta property="og:site_name" content="Каталог мемов">
+<link rel="stylesheet" href="{% static 'catalog/app.css' %}">
+<script type="application/ld+json">{{ json_ld_safe|safe }}</script>
+</head>
+<body class="page-detail">
+<header class="topbar detail-topbar">
+  <a href="/" class="logo">Каталог <b>мемов</b></a>
+  <a href="/" class="hbtn sm">← В каталог</a>
+  <button type="button" id="detailFiltersBtn" class="hbtn sm detail-filters-btn">☰ Теги</button>
+  <div class="detail-topbar-right">
+    {% if user_authenticated %}
+      <span class="user-chip">
+        <span>{{ user_username }}</span>
+        {% if is_admin %}<span class="role-badge">admin</span>{% endif %}
+      </span>
+    {% else %}
+      <a href="/?login=1" class="hbtn sm primary-hbtn">Войти</a>
+    {% endif %}
+  </div>
+</header>
+
+<main>
+  <aside id="aside">
+    <div class="aside-mob-head">
+      <b>Навигация</b>
+      <button class="btn primary" id="asideCloseBtn" type="button">✕ Закрыть</button>
+    </div>
+    <div class="flist">
+      <a href="/" class="flink"><span>Все мемы</span><span class="n">{{ sidebar.total_memes }}</span></a>
+      <a href="/collections/" class="flink on"><span>📚 Подборки</span><span class="n">{{ editorial_cards|length }}</span></a>
+    </div>
+    {% for grp in sidebar.tag_groups %}
+      <h3 class="tg-head">
+        <span>{% if grp.color %}<span class="tg-dot" style="background:{{ grp.color }}"></span>{% endif %}{{ grp.name }}</span>
+      </h3>
+      <div class="chips">
+        {% for t in grp.tags %}
+          <a href="{{ t.url }}" class="chip {% if grp.is_system or t.is_auto %}auto{% endif %}" {% if grp.color %}style="--tag-c:{{ grp.color }}"{% endif %}>{{ t.name }} <span class="n">{{ t.count }}</span></a>
+        {% endfor %}
+      </div>
+    {% endfor %}
+    <h3>Длительность</h3>
+    <div class="chips">
+      {% for d in sidebar.durs %}
+        <a href="{{ d.url }}" class="chip">{{ d.label }}</a>
+      {% endfor %}
+    </div>
+    <h3>Ориентация</h3>
+    <div class="chips">
+      {% for o in sidebar.orients %}
+        <a href="{{ o.url }}" class="chip">{{ o.label }}</a>
+      {% endfor %}
+    </div>
+  </aside>
+
+  <section id="content" class="detail-content">
+    <div class="detail-wrap">
+      <div class="col-page-head">
+        <div>
+          <h1>Подборки мемов</h1>
+          <p class="col-intro">Тематические подборки редакции и публичные коллекции пользователей для быстрого поиска мемов под монтаж.</p>
+        </div>
+        {% if is_admin %}
+          <a href="/admin/catalog/collection/add/" target="_blank" rel="noopener" class="btn primary">+ Создать в Django Admin</a>
+        {% endif %}
+      </div>
+
+      {% if editorial_cards %}
+        <section class="col-section">
+          <h2>Редакционные подборки</h2>
+          <div class="col-grid">
+            {% for col in editorial_cards %}
+              <a class="col-card" href="{{ col.url }}">
+                <div class="col-cover">
+                  {% if col.cover_thumb_url %}
+                    <img src="{{ col.cover_thumb_url }}" alt="{{ col.h1 }}" loading="lazy">
+                  {% else %}
+                    <div class="col-cover-ph">📚</div>
+                  {% endif %}
+                  <span class="badge">{{ col.memes_count }} шт.</span>
+                  {% if col.mode != "manual" %}
+                    <span class="badge l col-mode-badge">{{ col.mode_label }}</span>
+                  {% endif %}
+                </div>
+                <div class="col-card-body">
+                  <div class="col-card-title">{{ col.h1 }}</div>
+                  {% if col.intro_text %}
+                    <div class="col-card-desc">{{ col.intro_text|truncatechars:120 }}</div>
+                  {% endif %}
+                </div>
+              </a>
+            {% endfor %}
+          </div>
+        </section>
+      {% endif %}
+
+      {% if community_cards %}
+        <section class="col-section">
+          <h2>Коллекции пользователей</h2>
+          <div class="col-grid">
+            {% for col in community_cards %}
+              <a class="col-card" href="{{ col.url }}">
+                <div class="col-cover">
+                  {% if col.cover_thumb_url %}
+                    <img src="{{ col.cover_thumb_url }}" alt="{{ col.title }}" loading="lazy">
+                  {% else %}
+                    <div class="col-cover-ph">⭐</div>
+                  {% endif %}
+                  <span class="badge">{{ col.memes_count }} шт.</span>
+                </div>
+                <div class="col-card-body">
+                  <div class="col-card-title">{{ col.title }}</div>
+                  {% if col.owner_username %}
+                    <div class="sub">Автор: {{ col.owner_username }}</div>
+                  {% endif %}
+                  {% if col.intro_text %}
+                    <div class="col-card-desc">{{ col.intro_text|truncatechars:100 }}</div>
+                  {% endif %}
+                </div>
+              </a>
+            {% endfor %}
+          </div>
+        </section>
+      {% endif %}
+
+      {% if not editorial_cards and not community_cards %}
+        <div class="empty">Публичных подборок пока нет.</div>
+      {% endif %}
+    </div>
+  </section>
+</main>
+
+<script>
+(() => {
+  const aside = document.getElementById("aside");
+  const openBtn = document.getElementById("detailFiltersBtn");
+  const closeBtn = document.getElementById("asideCloseBtn");
+  if (openBtn && aside) openBtn.addEventListener("click", () => aside.classList.toggle("mob"));
+  if (closeBtn && aside) closeBtn.addEventListener("click", () => aside.classList.remove("mob"));
+})();
+</script>
+</body>
+</html>
