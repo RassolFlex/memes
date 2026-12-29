@@ -1,5 +1,8 @@
 @echo off
 chcp 65001 >nul
 title Каталог мемов
-python "%~dp0_catalog\memes.py" serve
+set "ROOT=%~dp0"
+set "PY=%ROOT%.venv\Scripts\python.exe"
+if not exist "%PY%" set "PY=python"
+"%PY%" "%ROOT%manage.py" run_local
 if errorlevel 1 pause

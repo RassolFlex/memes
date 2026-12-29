@@ -1,0 +1,11 @@
+Django>=5.1,<6.0
+psycopg[binary]>=3.2
+python-dotenv>=1.0
+whitenoise>=6.7
+gunicorn>=23.0
+Pillow>=10.0
+
+# Опционально для обработки видео, превью, речи и скачивания по ссылке:
+# imageio-ffmpeg
+# faster-whisper
+# yt-dlp

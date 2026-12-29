@@ -1,0 +1,352 @@
+{% load static %}<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Каталог мемов</title>
+<link rel="stylesheet" href="{% static 'catalog/app.css' %}">
+</head>
+<body
+  data-local-mode="{{ local_mode|yesno:'true,false' }}"
+  data-max-upload-mb="{{ max_upload_size_mb }}"
+  data-max-upload-sec="{{ max_upload_duration_sec }}"
+>
+<header class="topbar">
+  <div class="logo">Каталог <b>мемов</b></div>
+  <div class="search">
+    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><circle cx="11" cy="11" r="7"/><path d="m20 20-4-4"/></svg>
+    <input id="q" type="search" placeholder="Поиск по фразе, тегу, словам из ролика..." autocomplete="off">
+    <kbd>/</kbd>
+  </div>
+  <div class="top-controls">
+    <select id="sort" class="hbtn" title="Сортировка">
+      <option value="cat">По папкам</option>
+      <option value="name">По имени</option>
+      <option value="new">Сначала новые</option>
+      <option value="short">Сначала короткие</option>
+      <option value="long">Сначала длинные</option>
+    </select>
+    <label class="size" title="Размер карточек">▦ <input id="size" type="range" min="150" max="420" step="10"></label>
+    <button id="soundBtn" class="hbtn" title="Звук при наведении (S)">🔇 Звук</button>
+    <button id="randomBtn" class="hbtn" title="Случайный мем из текущей выборки (R)">🎲 <span class="btn-lbl">Случайный</span></button>
+    <button id="filtersBtn" class="hbtn">☰ Фильтры</button>
+  </div>
+  <div class="auth-box" id="authBox">
+    <button id="loginOpenBtn" class="hbtn primary-hbtn">Войти</button>
+    <span id="userChip" class="user-chip" hidden>
+      <span id="userName"></span>
+      <span id="userRoleBadge" class="role-badge" hidden>admin</span>
+      <button id="logoutBtn" class="hbtn sm">Выйти</button>
+    </span>
+  </div>
+</header>
+
+<!-- Вторая компактная панель инструментов: только для авторизованных / админов -->
+<nav class="toolbar auth-only" id="actionToolbar" hidden>
+  <button id="uploadBtn" class="hbtn sm auth-only" hidden title="Загрузить свой мем на премодерацию">⬆ Загрузить</button>
+  <button id="myUploadsBtn" class="hbtn sm auth-only" hidden title="Статус твоих загрузок">📁 Мои загрузки</button>
+  <span class="tb-sep admin-only" hidden></span>
+  <button id="dlBtn" class="hbtn sm admin-only" hidden title="Скачать мем по ссылке (yt-dlp)">⬇ По ссылке</button>
+  <button id="modBtn" class="hbtn sm admin-only" hidden title="Очередь премодерации">🛡 Модерация <span class="pill" id="modBadge" hidden>0</span></button>
+  <button id="dupesBtn" class="hbtn sm admin-only" hidden title="Найти возможные дубликаты">👯 Дубли</button>
+  <button id="rescanBtn" class="hbtn sm admin-only" hidden title="Пересканировать папки">⟳ Обновить</button>
+  <button id="tasksBtn" class="hbtn sm admin-only" hidden title="Очередь фоновых задач">⚙ Задачи</button>
+  <a id="djangoAdminLink" href="/admin/" target="_blank" rel="noopener" class="hbtn sm admin-only" hidden title="Открыть админ-панель Django">Django Admin</a>
+</nav>
+
+<main>
+  <aside id="aside">
+    <div class="aside-mob-head">
+      <b>Фильтры</b>
+      <button class="btn primary" id="asideCloseBtn" type="button">✓ Показать</button>
+    </div>
+    <h3>Папки</h3>
+    <div class="flist" id="folders"></div>
+    <h3>Длительность</h3>
+    <div class="chips" id="durs"></div>
+    <h3>Ориентация</h3>
+    <div class="chips" id="orients"></div>
+    <h3>Теги <a id="clearTags">сбросить</a></h3>
+    <div class="chips" id="tags"></div>
+    <p class="hint">Клик - показать только с тегом. Второй клик - исключить тег (например, убрать мат). Третий - снять.</p>
+    <h3>Служебные</h3>
+    <div class="chips" id="autotags"></div>
+  </aside>
+
+  <section id="content">
+    <div class="scanbar" id="scanbar" hidden>
+      <div class="scanbar-top">
+        <span id="scanPhase">Сканирование...</span>
+        <span class="scanbar-cur" id="scanCur"></span>
+      </div>
+      <div class="scanbar-track"><div class="scanbar-fill" id="scanFill"></div></div>
+    </div>
+    <div class="status"><span id="count"></span><span class="active" id="active"></span></div>
+    <div class="grid" id="grid"></div>
+    <div class="pager" id="pager" hidden>
+      <button class="btn" id="loadMoreBtn">Показать еще</button>
+    </div>
+    <div class="empty" id="empty" hidden>Ничего не нашлось. Попробуй другое слово или сбрось фильтры.</div>
+  </section>
+</main>
+
+<!-- Модальное окно просмотра мема -->
+<div class="modal" id="modal">
+  <div class="mbox">
+    <div class="mplayer" id="mplayer"><button class="mclose" id="mclose" title="Закрыть (Esc)">✕</button></div>
+    <div class="mside">
+      <div>
+        <h2 id="mtitle"></h2>
+        <div class="sub" id="msub"></div>
+      </div>
+
+      <!-- Источник: только для админа -->
+      <div id="msourceBox" class="admin-only" hidden>
+        <div class="lbl">Источник (админ)</div>
+        <a id="msource" class="msource" target="_blank" rel="noopener noreferrer"></a>
+      </div>
+
+      <!-- Текст речи (для обычных пользователей read-only, для админа редактируемый) -->
+      <div id="mtextPublicBox" hidden>
+        <div class="lbl">Что говорят</div>
+        <div class="mtext-ro" id="mtextPublic"></div>
+      </div>
+      <div id="mtextAdminBox" class="admin-only" hidden>
+        <div class="lbl">Что говорят (для поиска)</div>
+        <textarea id="mtext" class="field mtext" rows="3" placeholder="Слова из ролика (можно дописать или поправить вручную)..."></textarea>
+        <div class="row" style="margin-top:6px">
+          <button class="btn" id="bSaveText">Сохранить текст</button>
+          <button class="btn" id="bRetranscribe" title="Запустить Whisper с автоопределением языка">🎙 Перераспознать</button>
+        </div>
+      </div>
+
+      <!-- Основные действия -->
+      <div class="row">
+        <a class="btn primary" id="bDownloadFile" download>⬇ Скачать</a>
+        <button class="btn" id="bCopyName">Копировать имя</button>
+        <button class="btn local-admin-only" id="bCopyPath" hidden title="Путь к файлу в буфер (C)">📋 Путь</button>
+        <button class="btn local-admin-only" id="bReveal" hidden title="Открыть папку с выделенным файлом (E)">📂 В проводнике</button>
+        <button class="btn local-admin-only" id="bOpen" hidden title="Открыть в системном плеере">▶ В плеере</button>
+      </div>
+
+      <!-- Теги -->
+      <div>
+        <div class="lbl">Теги</div>
+        <div class="chips tagedit" id="mtags"></div>
+        <input class="field admin-only" id="tagInput" list="tagList" placeholder="Добавить тег и Enter" style="margin-top:6px" hidden>
+        <datalist id="tagList"></datalist>
+        <div class="chips" id="mauto" style="margin-top:6px"></div>
+      </div>
+
+      <!-- Папка, имя, удаление: только для админа -->
+      <div class="admin-only" id="mMoveBox" hidden>
+        <div class="lbl">Папка и имя файла</div>
+        <select class="field" id="mfolder"></select>
+        <input class="field" id="mname" style="margin-top:6px">
+        <div class="row" style="margin-top:6px; justify-content:space-between">
+          <button class="btn" id="bMove">Сохранить папку и имя</button>
+          <button class="btn danger" id="bDelete" title="Удалить мем (Delete)">🗑 Удалить</button>
+        </div>
+      </div>
+
+      <div class="mnav" id="mnavHint">← → соседний мем · Esc закрыть</div>
+    </div>
+  </div>
+</div>
+
+<!-- Модальное окно авторизации / регистрации -->
+<div class="modal" id="authModal">
+  <div class="dlbox" style="width:min(420px, 100%)">
+    <div class="dhead-inline">
+      <div class="tabs">
+        <button class="tab on" id="tabLogin" type="button">Вход</button>
+        <button class="tab" id="tabRegister" type="button">Регистрация</button>
+      </div>
+      <button class="btn" id="authClose" type="button">✕</button>
+    </div>
+    <form id="authForm" class="form-col">
+      <div>
+        <div class="lbl">Логин</div>
+        <input class="field" id="authUsername" autocomplete="username" required>
+      </div>
+      <div id="authEmailWrap" hidden>
+        <div class="lbl">Email (необязательно)</div>
+        <input class="field" id="authEmail" type="email" autocomplete="email">
+      </div>
+      <div>
+        <div class="lbl">Пароль</div>
+        <input class="field" id="authPassword" type="password" autocomplete="current-password" required>
+      </div>
+      <div class="dlerr" id="authErr" hidden></div>
+      <button class="btn primary" id="authSubmit" type="submit">Войти</button>
+    </form>
+  </div>
+</div>
+
+<!-- Модальное окно загрузки мема пользователем -->
+<div class="modal" id="uploadModal">
+  <div class="dlbox">
+    <div class="dhead-inline">
+      <h2>Загрузить мем</h2>
+      <button class="btn" id="uploadClose" type="button">✕</button>
+    </div>
+    <div class="dlinfo">
+      Максимум: <b>{{ max_upload_size_mb }} МБ</b>, длительность до <b>{{ max_upload_duration_sec }} с</b>.
+      После загрузки ролик попадет на премодерацию администратору.
+    </div>
+    <form id="uploadForm" class="form-col">
+      <div>
+        <div class="lbl">Видео или аудио файл</div>
+        <input class="field" id="upFile" type="file" accept="video/*,audio/*,.mp4,.mov,.webm,.mkv,.avi,.gif,.mp3,.wav,.m4a,.ogg" required>
+      </div>
+      <div>
+        <div class="lbl">Название мема (формат: Фраза - Источник)</div>
+        <input class="field" id="upTitle" placeholder="Если пусто - возьмет имя файла">
+      </div>
+      <div>
+        <div class="lbl">Предлагаемая папка</div>
+        <select class="field" id="upFolder"></select>
+      </div>
+      <div>
+        <div class="lbl">Теги через запятую (необязательно)</div>
+        <input class="field" id="upTags" placeholder="например: кот, шок, смех">
+      </div>
+      <div class="dlerr" id="upErr" hidden></div>
+      <div class="row" style="justify-content:flex-end">
+        <button class="btn" id="uploadCancel" type="button">Отмена</button>
+        <button class="btn primary" id="upSubmit" type="submit">⬆ Отправить на модерацию</button>
+      </div>
+    </form>
+  </div>
+</div>
+
+<!-- Модальное окно "Мои загрузки" -->
+<div class="modal" id="myUploadsModal">
+  <div class="dbox">
+    <div class="dhead">
+      <div>
+        <h2>Мои загрузки</h2>
+        <div class="sub" id="myUploadsSub"></div>
+      </div>
+      <button class="btn" id="myUploadsClose">✕ Закрыть</button>
+    </div>
+    <div class="dbody" id="myUploadsBody"></div>
+  </div>
+</div>
+
+<!-- Модальное окно премодерации (админ) -->
+<div class="modal" id="modModal">
+  <div class="dbox">
+    <div class="dhead">
+      <div>
+        <h2>Очередь модерации</h2>
+        <div class="sub" id="modSub"></div>
+      </div>
+      <div class="row">
+        <button class="btn" id="modTabPending">На модерации</button>
+        <button class="btn" id="modTabRejected">Отклоненные</button>
+        <button class="btn" id="modClose">✕ Закрыть</button>
+      </div>
+    </div>
+    <div class="dbody" id="modBody"></div>
+  </div>
+</div>
+
+<!-- Модальное окно скачивания по ссылке (админ) -->
+<div class="modal" id="dlModal">
+  <div class="dlbox">
+    <div class="dhead-inline">
+      <h2>Скачать мем по ссылке</h2>
+      <button class="btn" id="dlClose">✕</button>
+    </div>
+    <div class="dlinfo">Максимальное качество видео - <b>1080p MP4 (H.264)</b>.</div>
+    <div>
+      <div class="lbl">Ссылка (YouTube, TikTok, Reels, VK, Twitch и др.)</div>
+      <input class="field" id="dlUrl" type="url" placeholder="https://..." autocomplete="off">
+    </div>
+    <div>
+      <div class="lbl">Папка назначения</div>
+      <select class="field" id="dlFolder"></select>
+    </div>
+    <div>
+      <div class="lbl">Имя файла (необязательно)</div>
+      <input class="field" id="dlName" placeholder="Если пусто - возьмет название ролика">
+    </div>
+    <div>
+      <div class="lbl">Отрезок по времени (мин : сек · 0:00 - 0:00 = все видео)</div>
+      <div class="dlrow">
+        <div>
+          <div class="hint" style="margin:0 0 4px">От</div>
+          <div class="tcgrp">
+            <input class="field" id="dlStartM" type="number" min="0" value="0">
+            <span>:</span>
+            <input class="field" id="dlStartS" type="number" min="0" step="1" value="0">
+          </div>
+        </div>
+        <div>
+          <div class="hint" style="margin:0 0 4px">До</div>
+          <div class="tcgrp">
+            <input class="field" id="dlEndM" type="number" min="0" value="0">
+            <span>:</span>
+            <input class="field" id="dlEndS" type="number" min="0" step="1" value="0">
+          </div>
+        </div>
+      </div>
+      <div class="tc-presets">
+        <button type="button" class="chip" id="tcReset">Сбросить время</button>
+      </div>
+    </div>
+    <label class="dlchk"><input type="checkbox" id="dlAudio"> Только звук (.mp3)</label>
+    <div class="scanbar" id="dlProg" style="margin:0" hidden>
+      <div class="scanbar-top">
+        <span id="dlPhase">Запуск...</span>
+        <span class="scanbar-cur" id="dlDetail"></span>
+      </div>
+      <div class="scanbar-track"><div class="scanbar-fill" id="dlFill"></div></div>
+    </div>
+    <pre class="dllog" id="dlLog" hidden></pre>
+    <div class="dlerr" id="dlErr" hidden></div>
+    <div class="row" style="justify-content:flex-end; margin-top:4px">
+      <button class="btn" id="dlCancel">Закрыть</button>
+      <button class="btn primary" id="bStartDl">⬇ Скачать</button>
+    </div>
+  </div>
+</div>
+
+<!-- Модальное окно дубликатов (админ) -->
+<div class="modal" id="dupesModal">
+  <div class="dbox">
+    <div class="dhead">
+      <div>
+        <h2>Поиск дубликатов</h2>
+        <div class="sub" id="dupesSub"></div>
+      </div>
+      <button class="btn" id="dClose">✕ Закрыть</button>
+    </div>
+    <div class="dbody" id="dupesBody"></div>
+  </div>
+</div>
+
+<!-- Модальное окно фоновых задач (админ) -->
+<div class="modal" id="tasksModal">
+  <div class="dbox">
+    <div class="dhead">
+      <div>
+        <h2>Очередь фоновых задач</h2>
+        <div class="sub" id="tasksSub">ffmpeg, Whisper, yt-dlp и обработка загрузок</div>
+      </div>
+      <div class="row">
+        <button class="btn" id="tasksRefreshBtn">⟳ Обновить</button>
+        <button class="btn" id="tasksClose">✕ Закрыть</button>
+      </div>
+    </div>
+    <div class="dbody" id="tasksBody"></div>
+  </div>
+</div>
+
+<div class="toast" id="toast"></div>
+
+<script id="initial-user-data" type="application/json">{{ initial_user_json|safe }}</script>
+<script src="{% static 'catalog/app.js' %}"></script>
+</body>
+</html>
