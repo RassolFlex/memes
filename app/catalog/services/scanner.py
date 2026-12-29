@@ -7,7 +7,7 @@ from pathlib import Path
 from django.conf import settings
 from django.db import transaction
 
-from catalog.models import BackgroundTask, Folder, Meme
+from catalog.models import BackgroundTask, Folder, Meme, slugify_ru
 from catalog.services.media import (
     AUDIO_EXT,
     VIDEO_EXT,
@@ -149,6 +149,7 @@ def scan_catalog(task: BackgroundTask | None = None, log=None, run_whisper: bool
                 meme.rel_path = rel
                 meme.folder = folder
                 meme.title = os.path.splitext(os.path.basename(rel))[0]
+                meme.slug = slugify_ru(meme.title, fallback="meme", max_length=180)
                 meme.ext = ext
                 meme.kind = kind
                 meme.audio_rel_path = audio_rel

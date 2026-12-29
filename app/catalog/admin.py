@@ -1,7 +1,7 @@
 from django.contrib import admin, messages
 from django.db.models import Count
 
-from .models import BackgroundTask, Folder, IgnoredDupePair, Meme, MemeTag, Tag
+from .models import BackgroundTask, Folder, IgnoredDupePair, Meme, MemeRating, MemeTag, Tag
 from .services.uploads import approve_meme, reject_meme
 
 
@@ -41,16 +41,26 @@ class MemeTagInline(admin.TabularInline):
 
 @admin.register(Meme)
 class MemeAdmin(admin.ModelAdmin):
-    list_display = ("title", "folder", "kind", "status", "uploaded_by", "duration", "added_at", "has_source")
+    list_display = (
+        "title", "folder", "kind", "status",
+        "views_count", "downloads_count", "rating_avg", "rating_count",
+        "added_at", "has_source",
+    )
     list_filter = ("status", "folder", "kind", "orientation", "is_in_uploads", "added_at")
-    search_fields = ("title", "rel_path", "transcript", "source_url", "uploaded_by__username")
-    readonly_fields = ("created_at", "updated_at", "moderated_by", "moderated_at", "search_text")
+    search_fields = ("title", "slug", "rel_path", "transcript", "source_url", "uploaded_by__username")
+    readonly_fields = (
+        "views_count", "downloads_count", "rating_avg", "rating_count",
+        "created_at", "updated_at", "moderated_by", "moderated_at", "search_text",
+    )
     inlines = [MemeTagInline]
     actions = ["action_approve_selected", "action_reject_selected"]
 
     fieldsets = (
         ("Основное", {
-            "fields": ("title", "folder", "kind", "ext", "rel_path", "is_in_uploads", "added_at"),
+            "fields": ("title", "slug", "folder", "kind", "ext", "rel_path", "is_in_uploads", "added_at"),
+        }),
+        ("Статистика и рейтинг", {
+            "fields": ("views_count", "downloads_count", "rating_avg", "rating_count"),
         }),
         ("Медиа и речь", {
             "fields": ("duration", "width", "height", "orientation", "size", "thumb", "dhash", "audio_rel_path", "transcript", "transcript_checked"),
@@ -90,6 +100,14 @@ class MemeAdmin(admin.ModelAdmin):
             reject_meme(meme, request.user, note=meme.moderation_note or "Отклонено администратором")
             count += 1
         self.message_user(request, f"Отклонено мемов: {count}", level=messages.INFO)
+
+
+@admin.register(MemeRating)
+class MemeRatingAdmin(admin.ModelAdmin):
+    list_display = ("meme", "user", "score", "updated_at")
+    list_filter = ("score", "updated_at")
+    search_fields = ("meme__title", "user__username")
+    raw_id_fields = ("meme", "user")
 
 
 @admin.register(IgnoredDupePair)

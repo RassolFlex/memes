@@ -43,6 +43,42 @@ const state = {
   volMuted: !!store.get("volMuted", false),
 };
 
+// Глубокие ссылки через URL-параметры (?folder=..., ?tag=..., ?dur=..., ?orient=..., ?q=..., ?login=1)
+let shouldAutoOpenLogin = false;
+(() => {
+  const params = new URLSearchParams(window.location.search);
+  shouldAutoOpenLogin = params.get("login") === "1";
+  const hasDeepLink =
+    params.has("folder") || params.has("category") || params.has("tag")
+    || params.has("dur") || params.has("orient") || params.has("q");
+  if (!hasDeepLink) return;
+  if (params.has("folder") || params.has("category")) {
+    state.folder = (params.get("folder") || params.get("category") || "").trim();
+  } else {
+    state.folder = "";
+  }
+  if (params.has("dur")) {
+    const d = (params.get("dur") || "").trim().toLowerCase();
+    if (["s", "m", "l", "xl"].includes(d)) state.dur = d;
+  }
+  if (params.has("orient")) {
+    const o = (params.get("orient") || "").trim().toLowerCase();
+    if (["h", "v", "sq"].includes(o)) state.orient = o;
+  }
+  if (params.has("tag")) {
+    const rawTags = params.getAll("tag").join(",");
+    for (const raw of rawTags.split(",")) {
+      const clean = raw.trim().toLowerCase();
+      if (clean) state.tags[clean] = 1;
+    }
+  }
+  if (params.has("q")) {
+    state.q = (params.get("q") || "").trim();
+    const qInput = $("#q");
+    if (qInput) qInput.value = state.q;
+  }
+})();
+
 const DURS = [
   ["", "любая"], ["s", "до 3 с"], ["m", "3-10 с"], ["l", "10-20 с"], ["xl", "больше 20 с"]
 ];
@@ -55,6 +91,7 @@ const fmtDur = d => { if (d == null) return ""; d = Math.round(d); return Math.f
 const catLabel = c => String(c || "").replace(/^\d+\s+/, "");
 const isNew = it => it.added && (Date.now() - new Date(it.added).getTime()) < 7 * 864e5;
 const fmtMb = b => b ? (b / 1048576).toFixed(1) + " МБ" : "";
+const fmtRating = v => Number(v || 0).toFixed(1).replace(".", ",");
 
 function toast(msg) {
   const t = $("#toast");
@@ -99,6 +136,17 @@ async function apiPost(url, body) {
   return j;
 }
 
+async function apiDelete(url) {
+  const r = await fetch(url, {
+    method: "DELETE",
+    credentials: "same-origin",
+    headers: { "X-CSRFToken": getCookie("csrftoken") },
+  });
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok || j.error) throw new Error(j.error || ("HTTP " + r.status));
+  return j;
+}
+
 // ---------- Роли и интерфейс авторизации ----------
 function updateRoleUI() {
   const auth = !!USER.authenticated;
@@ -132,6 +180,13 @@ async function refreshSession() {
       resumeActiveTasks();
     } else {
       updateModBadge(0);
+    }
+    if (currentItem && $("#modal").classList.contains("open")) {
+      renderModalRating(currentItem);
+    }
+    if (shouldAutoOpenLogin && !USER.authenticated) {
+      shouldAutoOpenLogin = false;
+      openAuthModal("login");
     }
   } catch (e) {
     console.error(e);
@@ -182,6 +237,9 @@ async function loadCatalog({ append = false, page = 1 } = {}) {
       CATALOG.total_pages = data.total_pages;
     } else {
       CATALOG = data;
+      if (data.resolved_folder && state.folder && data.resolved_folder !== state.folder) {
+        state.folder = data.resolved_folder;
+      }
     }
     renderSide();
     renderGrid();
@@ -196,7 +254,7 @@ function renderSide() {
   $("#folders").innerHTML =
     `<button data-f="" class="${!state.folder ? "on" : ""}"><span>Все мемы</span><span class="n">${CATALOG.folder_total || 0}</span></button>` +
     folders.map(f =>
-      `<button data-f="${esc(f.name)}" class="${state.folder === f.name ? "on" : ""}"><span>${esc(f.name)}</span><span class="n">${f.count || 0}</span></button>`
+      `<button data-f="${esc(f.name)}" class="${state.folder === f.name ? "on" : ""}"><span>${esc(f.label || catLabel(f.name))}</span><span class="n">${f.count || 0}</span></button>`
     ).join("");
 
   $("#durs").innerHTML = DURS.map(([k, l]) => `<button class="chip ${state.dur === k ? "on" : ""}" data-d="${k}">${l}</button>`).join("");
@@ -246,8 +304,13 @@ function renderGrid() {
         <div class="prog"></div>
       </div>
       <div class="meta">
-        <div class="title" title="${esc(it.name)}">${esc(it.name)}</div>
+        <a class="title title-link" href="${esc(it.page_url || ("/memes/" + it.id + "/"))}" title="${esc(it.name)}">${esc(it.name)}</a>
         <div class="sub">${esc(catLabel(it.cat))}${(it.tags || []).length ? " · " + esc(it.tags.join(", ")) : ""}</div>
+        <div class="card-stats">
+          <span title="Просмотры">👁 ${it.views_count || 0}</span>
+          <span title="Скачивания">⬇ ${it.downloads_count || 0}</span>
+          ${it.rating_count ? `<span class="cstar" title="Рейтинг">★ ${fmtRating(it.rating_avg)}</span>` : ""}
+        </div>
       </div>
     </div>`).join("");
 
@@ -316,13 +379,32 @@ function openModalByItem(it, idx = -1) {
   });
   pl.append(m);
 
-  $("#mtitle").textContent = it.name;
+  const pageHref = it.page_url || ("/memes/" + it.id + "/");
+  $("#mtitleLink").textContent = it.name;
+  $("#mtitleLink").href = pageHref;
   const res = it.w ? ` · ${it.w}x${it.h}` : "";
   const mb = it.size ? ` · ${fmtMb(it.size)}` : "";
-  let subHtml = `${esc(admin ? it.cat : catLabel(it.cat))} · ${fmtDur(it.dur)}${res}${mb}`;
+  let subHtml = `${esc(catLabel(it.cat))} · ${fmtDur(it.dur)}${res}${mb}`;
   if (admin && it.rel_path) subHtml += `<br>${esc(it.rel_path)}`;
   if (admin && it.audio_name) subHtml += `<br>Аудиодорожка: ${esc(it.audio_name)}`;
   $("#msub").innerHTML = subHtml;
+
+  // Счетчики просмотров и скачиваний + фиксация просмотра
+  $("#mViews").textContent = String(it.views_count || 0);
+  $("#mDownloads").textContent = String(it.downloads_count || 0);
+  apiPost(`/api/memes/${it.id}/view`, {}).then(res => {
+    if (res && typeof res.views_count === "number") {
+      it.views_count = res.views_count;
+      if (currentItem && currentItem.id === it.id) {
+        $("#mViews").textContent = String(res.views_count);
+      }
+      updateCardStatsDOM(it);
+    }
+  }).catch(() => {});
+
+  // Пятизвездочный рейтинг
+  modalStarHover = 0;
+  renderModalRating(it);
 
   // Источник (только админ)
   const hasSource = admin && !!it.source;
@@ -344,6 +426,7 @@ function openModalByItem(it, idx = -1) {
 
   // Действия
   $("#bDownloadFile").href = it.download_url;
+  $("#bPageLink").href = pageHref;
   $("#bCopyPath").hidden = !localAdmin;
   $("#bReveal").hidden = !localAdmin;
   $("#bOpen").hidden = !localAdmin;
@@ -355,8 +438,8 @@ function openModalByItem(it, idx = -1) {
   // Перенос и удаление (только админ)
   $("#mMoveBox").hidden = !admin;
   if (admin) {
-    const folders = [...new Set([...(CATALOG.all_folders || []), it.cat])].sort();
-    $("#mfolder").innerHTML = folders.map(f => `<option ${f === it.cat ? "selected" : ""}>${esc(f)}</option>`).join("");
+    const folders = [...new Set([...(CATALOG.all_folders || []), it.cat])];
+    $("#mfolder").innerHTML = folders.map(f => `<option value="${esc(f)}" ${f === it.cat ? "selected" : ""}>${esc(catLabel(f))}</option>`).join("");
     $("#mname").value = it.name;
   }
 
@@ -392,6 +475,127 @@ function closeModal() {
   currentItem = null;
 }
 
+function updateCardStatsDOM(it) {
+  const idx = CATALOG.items.findIndex(x => x.id === it.id);
+  if (idx < 0) return;
+  const card = $(`#grid .card[data-i="${idx}"] .card-stats`);
+  if (!card) return;
+  card.innerHTML =
+    `<span title="Просмотры">👁 ${it.views_count || 0}</span>` +
+    `<span title="Скачивания">⬇ ${it.downloads_count || 0}</span>` +
+    (it.rating_count ? `<span class="cstar" title="Рейтинг">★ ${fmtRating(it.rating_avg)}</span>` : "");
+}
+
+let modalStarHover = 0;
+
+function closeRateConfirm() { $("#rateConfirmModal").classList.remove("open"); }
+$("#rateConfirmClose").onclick = closeRateConfirm;
+$("#rateConfirmNo").onclick = closeRateConfirm;
+$("#rateConfirmModal").addEventListener("click", e => { if (e.target.id === "rateConfirmModal") closeRateConfirm(); });
+
+function renderModalRating(it) {
+  const box = $("#mRatingBox");
+  if (!box || !it) return;
+  const isAuth = !!USER.authenticated;
+  const avg = Number(it.rating_avg || 0);
+  const count = Number(it.rating_count || 0);
+  const userRating = it.user_rating != null ? parseInt(it.user_rating, 10) : null;
+  const canHover = isAuth && userRating === null;
+
+  const pct = canHover && modalStarHover > 0
+    ? (modalStarHover / 5) * 100
+    : Math.max(0, Math.min(100, (avg / 5) * 100));
+
+  const meter = $("#mStars");
+  meter.classList.toggle("interactive", isAuth);
+  meter.classList.toggle("locked", isAuth && userRating !== null);
+  $$("#mStars [data-star]").forEach(btn => { btn.disabled = !isAuth; });
+  $("#mStarsFill").style.width = pct.toFixed(2) + "%";
+  $("#mRatingSummary").textContent = count > 0 ? `${fmtRating(avg)} (${count})` : "Нет оценок";
+
+  if (isAuth) {
+    if (canHover && modalStarHover > 0) {
+      $("#mRatingHint").textContent = `Поставить оценку: ${modalStarHover} из 5`;
+    } else if (userRating !== null) {
+      $("#mRatingHint").textContent = `Твоя оценка: ${userRating} из 5 (кликни по звездам, чтобы изменить)`;
+    } else {
+      $("#mRatingHint").textContent = "Наведи и кликни по звездам, чтобы оценить";
+    }
+  } else {
+    $("#mRatingHint").innerHTML = '<button type="button" class="rating-login-link" id="mRateLoginBtn">Войдите, чтобы поставить оценку</button>';
+    const lb = $("#mRateLoginBtn");
+    if (lb) lb.onclick = () => openAuthModal("login");
+  }
+}
+
+async function submitModalRating(score) {
+  if (!USER.authenticated || !currentItem) return;
+  const it = currentItem;
+  try {
+    const res = await apiPost(`/api/memes/${it.id}/rate`, { score });
+    it.rating_avg = res.rating_avg;
+    it.rating_count = res.rating_count;
+    it.user_rating = res.user_rating;
+    modalStarHover = 0;
+    renderModalRating(it);
+    updateCardStatsDOM(it);
+    toast(`Оценка ${res.user_rating}/5 сохранена`);
+  } catch (err) {
+    toast("Ошибка: " + err.message);
+  }
+}
+
+async function removeModalRating() {
+  if (!USER.authenticated || !currentItem) return;
+  const it = currentItem;
+  try {
+    const res = await apiDelete(`/api/memes/${it.id}/rate`);
+    it.rating_avg = res.rating_avg;
+    it.rating_count = res.rating_count;
+    it.user_rating = null;
+    modalStarHover = 0;
+    closeRateConfirm();
+    renderModalRating(it);
+    updateCardStatsDOM(it);
+    toast("Прошлая оценка удалена - можно выбрать новую");
+  } catch (err) {
+    toast("Ошибка: " + err.message);
+  }
+}
+
+$("#rateConfirmYes").onclick = removeModalRating;
+
+$$("#mStars [data-star]").forEach(btn => {
+  const starVal = parseInt(btn.dataset.star, 10);
+  btn.addEventListener("mouseenter", () => {
+    if (!USER.authenticated || !currentItem || currentItem.user_rating != null) return;
+    modalStarHover = starVal;
+    renderModalRating(currentItem);
+  });
+  btn.addEventListener("click", () => {
+    if (!USER.authenticated || !currentItem) return;
+    if (currentItem.user_rating != null) {
+      $("#rateConfirmText").textContent = `Твоя текущая оценка: ${currentItem.user_rating} из 5. Прошлая оценка будет удалена, и ты сможешь выбрать новую.`;
+      $("#rateConfirmModal").classList.add("open");
+      return;
+    }
+    submitModalRating(starVal);
+  });
+});
+$("#mStars").addEventListener("mouseleave", () => {
+  if (modalStarHover !== 0 && currentItem) {
+    modalStarHover = 0;
+    renderModalRating(currentItem);
+  }
+});
+
+$("#bDownloadFile").addEventListener("click", () => {
+  if (!currentItem) return;
+  currentItem.downloads_count = (currentItem.downloads_count || 0) + 1;
+  $("#mDownloads").textContent = String(currentItem.downloads_count);
+  updateCardStatsDOM(currentItem);
+});
+
 function replaceLocalItem(updated) {
   currentItem = updated;
   const i = CATALOG.items.findIndex(x => x.id === updated.id);
@@ -400,8 +604,11 @@ function replaceLocalItem(updated) {
     currentIndex = i;
   }
   renderModalTags(updated);
+  const pageHref = updated.page_url || ("/memes/" + updated.id + "/");
+  $("#bPageLink").href = pageHref;
+  $("#mtitleLink").textContent = updated.name;
+  $("#mtitleLink").href = pageHref;
   if (USER.is_admin) {
-    $("#mtitle").textContent = updated.name;
     $("#mname").value = updated.name;
     $("#mtext").value = updated.text || "";
   }
@@ -473,8 +680,8 @@ $("#logoutBtn").onclick = async () => {
 function closeUploadModal() { $("#uploadModal").classList.remove("open"); }
 $("#uploadBtn").onclick = () => {
   const folders = CATALOG.all_folders || [];
-  const def = folders.find(f => f.startsWith("00")) || folders[0] || "";
-  $("#upFolder").innerHTML = folders.map(f => `<option value="${esc(f)}" ${f === def ? "selected" : ""}>${esc(f)}</option>`).join("");
+  const def = folders.find(f => f === "Новые (разобрать)" || f.startsWith("Новые")) || folders[0] || "";
+  $("#upFolder").innerHTML = folders.map(f => `<option value="${esc(f)}" ${f === def ? "selected" : ""}>${esc(catLabel(f))}</option>`).join("");
   $("#upErr").hidden = true;
   $("#uploadModal").classList.add("open");
 };
@@ -601,7 +808,7 @@ async function loadModeration() {
           <input class="field" data-mod-name value="${esc(it.name)}" placeholder="Название">
           <div class="dlrow">
             <select class="field" data-mod-folder>
-              ${folders.map(f => `<option value="${esc(f)}" ${f === it.cat ? "selected" : ""}>${esc(f)}</option>`).join("")}
+              ${folders.map(f => `<option value="${esc(f)}" ${f === it.cat ? "selected" : ""}>${esc(catLabel(f))}</option>`).join("")}
             </select>
             <input class="field" data-mod-tags value="${esc((it.tags || []).join(", "))}" placeholder="Теги через запятую">
           </div>
@@ -817,9 +1024,9 @@ async function pollDlTask(taskId) {
 
 $("#dlBtn").onclick = () => {
   const folders = CATALOG.all_folders || [];
-  const def = folders.find(f => f.startsWith("00")) || folders[0] || "";
+  const def = folders.find(f => f === "Новые (разобрать)" || f.startsWith("Новые")) || folders[0] || "";
   const prev = $("#dlFolder").value;
-  $("#dlFolder").innerHTML = folders.map(f => `<option ${(prev ? f === prev : f === def) ? "selected" : ""}>${esc(f)}</option>`).join("");
+  $("#dlFolder").innerHTML = folders.map(f => `<option value="${esc(f)}" ${(prev ? f === prev : f === def) ? "selected" : ""}>${esc(catLabel(f))}</option>`).join("");
   $("#dlErr").hidden = true;
   $("#dlModal").classList.add("open");
   $("#dlUrl").focus();
@@ -1098,8 +1305,16 @@ const grid = $("#grid");
 grid.addEventListener("mouseover", e => { const c = e.target.closest(".card"); if (c) startHover(c); });
 grid.addEventListener("mouseleave", stopHover);
 grid.addEventListener("mouseout", e => { const c = e.target.closest(".card"); if (c && !c.contains(e.relatedTarget)) stopHover(); });
-grid.addEventListener("click", e => { const c = e.target.closest(".card"); if (c) openModal(+c.dataset.i); });
-grid.addEventListener("keydown", e => { const c = e.target.closest(".card"); if (c && e.key === "Enter") openModal(+c.dataset.i); });
+grid.addEventListener("click", e => {
+  if (e.target.closest("a.title-link")) return;
+  const c = e.target.closest(".card");
+  if (c) openModal(+c.dataset.i);
+});
+grid.addEventListener("keydown", e => {
+  if (e.target.closest("a.title-link")) return;
+  const c = e.target.closest(".card");
+  if (c && e.key === "Enter") openModal(+c.dataset.i);
+});
 
 $("#mclose").onclick = closeModal;
 $("#modal").addEventListener("click", e => { if (e.target.id === "modal") closeModal(); });
@@ -1205,6 +1420,7 @@ $("#bDelete").onclick = async () => {
 document.addEventListener("keydown", e => {
   const typing = /INPUT|SELECT|TEXTAREA/.test(document.activeElement.tagName);
   const openModals = [
+    ["#rateConfirmModal", closeRateConfirm],
     ["#authModal", closeAuthModal],
     ["#uploadModal", closeUploadModal],
     ["#myUploadsModal", closeMyUploads],

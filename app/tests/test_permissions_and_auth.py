@@ -14,9 +14,9 @@ class PermissionsAndAuthTests(TestCase):
     def setUp(self):
         self.admin = User.objects.create_superuser("boss", "boss@example.com", "StrongPass123!")
         self.regular = User.objects.create_user("viewer", "viewer@example.com", "StrongPass123!")
-        self.folder = Folder.get_or_create_by_name("03 Шок и пиздец")
+        self.folder = Folder.get_or_create_by_name("Шок и пиздец")
         self.meme = Meme.objects.create(
-            rel_path="03 Шок и пиздец/Test Meme.mp4",
+            rel_path="Шок и пиздец/Test Meme.mp4",
             folder=self.folder,
             title="Test Meme",
             kind=Meme.Kind.VIDEO,
@@ -26,7 +26,7 @@ class PermissionsAndAuthTests(TestCase):
             width=1920,
             height=1080,
             orientation=Meme.Orientation.HORIZONTAL,
-            audio_rel_path="03 Шок и пиздец/Test Meme.wav",
+            audio_rel_path="Шок и пиздец/Test Meme.wav",
             source_url="https://www.youtube.com/watch?v=secret_admin_source",
             status=Meme.Status.APPROVED,
             added_at=date.today(),
@@ -83,7 +83,7 @@ class PermissionsAndAuthTests(TestCase):
         self.client.force_login(self.admin)
         item_admin = self.client.get("/api/catalog").json()["items"][0]
         self.assertEqual(item_admin["source"], "https://www.youtube.com/watch?v=secret_admin_source")
-        self.assertEqual(item_admin["rel_path"], "03 Шок и пиздец/Test Meme.mp4")
+        self.assertEqual(item_admin["rel_path"], "Шок и пиздец/Test Meme.mp4")
         self.assertEqual(item_admin["audio_name"], "Test Meme.wav")
 
     def test_admin_endpoints_reject_guests_and_regular_users(self):

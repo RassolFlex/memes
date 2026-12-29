@@ -17,8 +17,8 @@ class CatalogSearchAndStreamingTests(TestCase):
         self.addCleanup(self.tmp.cleanup)
         self.media_root = Path(self.tmp.name)
 
-        self.f1 = Folder.get_or_create_by_name("01 Приветствия и начало")
-        self.f2 = Folder.get_or_create_by_name("03 Шок и пиздец")
+        self.f1 = Folder.get_or_create_by_name("Приветствия и начало")
+        self.f2 = Folder.get_or_create_by_name("Шок и пиздец")
 
         (self.media_root / self.f1.name).mkdir(parents=True)
         (self.media_root / self.f2.name).mkdir(parents=True)

@@ -28,8 +28,8 @@ class UploadsAndModerationTests(TestCase):
         self.admin = User.objects.create_superuser("admin1", "a@example.com", "StrongPass123!")
         self.u1 = User.objects.create_user("user1", "u1@example.com", "StrongPass123!")
         self.u2 = User.objects.create_user("user2", "u2@example.com", "StrongPass123!")
-        self.f_inbox = Folder.get_or_create_by_name("00 Новые (разобрать)")
-        self.f_fun = Folder.get_or_create_by_name("09 Смех и ирония")
+        self.f_inbox = Folder.get_or_create_by_name("Новые (разобрать)")
+        self.f_fun = Folder.get_or_create_by_name("Смех и ирония")
 
     def test_upload_validation_rejects_bad_ext_and_oversize(self):
         self.client.force_login(self.u1)

@@ -10,11 +10,12 @@ from urllib.parse import quote
 
 from django.conf import settings
 from django.core.paginator import Paginator
-from django.db.models import Count, F, Q
-from django.http import FileResponse, HttpResponse, JsonResponse, StreamingHttpResponse
+from django.db.models import Case, Count, F, IntegerField, Q, Value, When
+from django.http import FileResponse, Http404, HttpResponse, JsonResponse, StreamingHttpResponse
 from django.middleware.csrf import get_token
-from django.shortcuts import get_object_or_404, render
-from django.views.decorators.http import require_GET, require_POST
+from django.shortcuts import get_object_or_404, redirect, render
+from django.urls import reverse
+from django.views.decorators.http import require_GET, require_POST, require_http_methods
 
 from accounts.permissions import admin_required, auth_required, local_admin_required
 from accounts.views import serialize_user
@@ -23,9 +24,11 @@ from catalog.models import (
     Folder,
     IgnoredDupePair,
     Meme,
+    MemeRating,
     MemeTag,
     fix_keyboard_layout,
     normalize_search_text,
+    slugify_ru,
 )
 from catalog.serializers import serialize_meme, serialize_task
 from catalog.services.downloader import validate_download_payload
@@ -68,11 +71,22 @@ def _can_access_meme(user, meme: Meme) -> bool:
 
 # ---------- Фильтрация и поиск каталога ----------
 
+def _resolve_folder_name(raw_folder: str) -> str:
+    val = (raw_folder or "").strip()
+    if not val:
+        return ""
+    low = val.lower()
+    for f in Folder.objects.only("name", "slug"):
+        if f.name == val or f.name.lower() == low or f.slug.lower() == low:
+            return f.name
+    return val
+
+
 def _apply_filters(qs, *, folder: str = "", dur: str = "", orient: str = "",
                    include_tags: list[str] | None = None, exclude_tags: list[str] | None = None,
                    skip: str = ""):
     if skip != "folder" and folder:
-        qs = qs.filter(folder__name=folder)
+        qs = qs.filter(folder__name=_resolve_folder_name(folder))
     if skip != "dur" and dur:
         if dur == "s":
             qs = qs.filter(duration__isnull=False, duration__lte=3.0)
@@ -86,12 +100,73 @@ def _apply_filters(qs, *, folder: str = "", dur: str = "", orient: str = "",
         qs = qs.filter(orientation=orient)
     if skip != "tags":
         for tag_name in (include_tags or []):
-            qs = qs.filter(tags__name=tag_name)
+            qs = qs.filter(Q(tags__name=tag_name) | Q(tags__slug=tag_name))
         if exclude_tags:
-            qs = qs.exclude(tags__name__in=exclude_tags)
+            qs = qs.exclude(Q(tags__name__in=exclude_tags) | Q(tags__slug__in=exclude_tags))
         if include_tags:
             qs = qs.distinct()
     return qs
+
+
+def get_related_memes(meme: Meme, limit: int = 8) -> list[Meme]:
+    """Возвращает до `limit` похожих одобренных мемов (из той же папки или с общими ручными тегами)."""
+    manual_tag_ids = list(
+        MemeTag.objects.filter(meme=meme, is_manual=True).values_list("tag_id", flat=True)
+    )
+    base_qs = Meme.objects.filter(status=Meme.Status.APPROVED).exclude(pk=meme.pk)
+    if manual_tag_ids:
+        qs = (
+            base_qs.filter(
+                Q(folder_id=meme.folder_id)
+                | Q(meme_tags__tag_id__in=manual_tag_ids, meme_tags__is_manual=True)
+            )
+            .annotate(
+                shared_tags=Count(
+                    "meme_tags",
+                    filter=Q(meme_tags__tag_id__in=manual_tag_ids, meme_tags__is_manual=True),
+                    distinct=True,
+                ),
+                same_folder=Case(
+                    When(folder_id=meme.folder_id, then=Value(1)),
+                    default=Value(0),
+                    output_field=IntegerField(),
+                ),
+            )
+            .order_by("-shared_tags", "-same_folder", "-added_at", "-id")
+        )
+    else:
+        qs = base_qs.filter(folder_id=meme.folder_id).order_by("-added_at", "-id")
+    return list(qs.select_related("folder").prefetch_related("meme_tags__tag")[:limit])
+
+
+def _fmt_duration(dur: float | None) -> str:
+    if dur is None:
+        return ""
+    sec = max(0, int(round(dur)))
+    return f"{sec // 60}:{sec % 60:02d}"
+
+
+def _fmt_iso_duration(dur: float | None) -> str:
+    if dur is None:
+        return ""
+    sec = max(1, int(round(dur)))
+    mins, rem = divmod(sec, 60)
+    hrs, mins = divmod(mins, 60)
+    if hrs:
+        return f"PT{hrs}H{mins}M{rem}S"
+    if mins:
+        return f"PT{mins}M{rem}S"
+    return f"PT{rem}S"
+
+
+def _fmt_filesize(size: int | None) -> str:
+    if not size:
+        return ""
+    if size >= 1024 * 1024:
+        return f"{size / 1048576:.1f} МБ"
+    if size >= 1024:
+        return f"{size / 1024:.0f} КБ"
+    return f"{size} Б"
 
 
 def _apply_search(qs, raw_query: str):
@@ -125,7 +200,81 @@ def _apply_sort(qs, sort_key: str):
         return qs.order_by(F("duration").asc(nulls_last=True), "title", "id")
     if sort_key == "long":
         return qs.order_by(F("duration").desc(nulls_last=True), "title", "id")
+    if sort_key == "popular":
+        return qs.order_by("-views_count", "-id")
+    if sort_key == "downloads":
+        return qs.order_by("-downloads_count", "-id")
+    if sort_key == "rating":
+        return qs.order_by("-rating_avg", "-rating_count", "-id")
     return qs.order_by("folder__sort_order", "folder__name", "title", "id")
+
+
+def _build_sidebar_context(active_folder_name: str = "") -> dict:
+    approved_qs = Meme.objects.filter(status=Meme.Status.APPROVED)
+    folder_counts = dict(
+        approved_qs.values("folder__name")
+        .annotate(c=Count("id", distinct=True))
+        .values_list("folder__name", "c")
+    )
+    all_folders = list(Folder.objects.all().order_by("sort_order", "name"))
+    folders = [
+        {
+            "name": f.name,
+            "label": f.label,
+            "count": folder_counts.get(f.name, 0),
+            "url": f"/?folder={quote(f.name)}",
+            "active": f.name == active_folder_name,
+        }
+        for f in all_folders
+    ]
+    folder_total = sum(folder_counts.values())
+
+    all_auto_set = set(
+        MemeTag.objects.filter(meme__status=Meme.Status.APPROVED, is_auto=True)
+        .values_list("tag__name", flat=True)
+        .distinct()
+    )
+    manual_counts = dict(
+        MemeTag.objects.filter(meme__status=Meme.Status.APPROVED, is_manual=True)
+        .values("tag__name")
+        .annotate(c=Count("meme_id", distinct=True))
+        .values_list("tag__name", "c")
+    )
+    auto_counts = dict(
+        MemeTag.objects.filter(meme__status=Meme.Status.APPROVED, is_auto=True)
+        .values("tag__name")
+        .annotate(c=Count("meme_id", distinct=True))
+        .values_list("tag__name", "c")
+    )
+    manual_tags = [
+        {"name": name, "count": cnt, "url": f"/?tag={quote(name)}"}
+        for name, cnt in sorted(
+            ((n, c) for n, c in manual_counts.items() if n not in all_auto_set),
+            key=lambda x: (-x[1], x[0]),
+        )
+    ]
+    auto_tags = [
+        {"name": name, "count": auto_counts.get(name, 0), "url": f"/?tag={quote(name)}"}
+        for name in sorted(all_auto_set)
+    ]
+
+    return {
+        "folder_total": folder_total,
+        "folders": folders,
+        "durs": [
+            {"label": "до 3 с", "url": "/?dur=s"},
+            {"label": "3-10 с", "url": "/?dur=m"},
+            {"label": "10-20 с", "url": "/?dur=l"},
+            {"label": "больше 20 с", "url": "/?dur=xl"},
+        ],
+        "orients": [
+            {"label": "горизонтальный", "url": "/?orient=h"},
+            {"label": "вертикальный", "url": "/?orient=v"},
+            {"label": "квадратный", "url": "/?orient=sq"},
+        ],
+        "manual_tags": manual_tags,
+        "auto_tags": auto_tags,
+    }
 
 
 # ---------- Страница каталога ----------
@@ -141,6 +290,179 @@ def index_view(request):
     })
 
 
+# ---------- Отдельная страница мема (/memes/<id>-<slug>/) ----------
+
+@require_GET
+def meme_detail_redirect_view(request, meme_id: int):
+    meme = get_object_or_404(Meme.objects.select_related("folder", "uploaded_by"), pk=meme_id)
+    if not _can_access_meme(request.user, meme):
+        raise Http404("Мем не найден")
+    return redirect(meme.get_absolute_url(), permanent=True)
+
+
+@require_GET
+def meme_detail_view(request, meme_id: int, slug: str):
+    meme = get_object_or_404(
+        Meme.objects.select_related("folder", "uploaded_by").prefetch_related("meme_tags__tag"),
+        pk=meme_id,
+    )
+    if not _can_access_meme(request.user, meme):
+        raise Http404("Мем не найден")
+
+    canonical_slug = meme.slug or slugify_ru(meme.title, fallback="meme", max_length=180)
+    canonical_path = meme.get_absolute_url()
+    if slug != canonical_slug:
+        return redirect(canonical_path, permanent=True)
+
+    get_token(request)
+
+    # Атомарно увеличиваем счетчик просмотров для опубликованного мема
+    views_count = meme.views_count
+    if request.method == "GET" and meme.status == Meme.Status.APPROVED:
+        Meme.objects.filter(pk=meme.pk).update(views_count=F("views_count") + 1)
+        views_count += 1
+
+    user_rating = None
+    if request.user.is_authenticated:
+        user_rating = (
+            MemeRating.objects.filter(meme=meme, user=request.user)
+            .values_list("score", flat=True)
+            .first()
+        )
+
+    is_admin = _is_admin(request.user)
+    manual_tags = []
+    auto_tags = []
+    for mt in meme.meme_tags.all():
+        if mt.is_manual:
+            manual_tags.append(mt.tag.name)
+        if mt.is_auto:
+            auto_tags.append(mt.tag.name)
+    manual_tags.sort()
+    auto_tags.sort()
+    all_tags = sorted(set(manual_tags) | set(auto_tags))
+
+    canonical_url = request.build_absolute_uri(canonical_path)
+    media_url = reverse("catalog_media", args=[meme.id])
+    media_abs_url = request.build_absolute_uri(media_url)
+    download_url = reverse("catalog_download_file", args=[meme.id])
+    thumb_url = reverse("catalog_thumb", args=[meme.id]) if meme.thumb else ""
+    thumb_abs_url = request.build_absolute_uri(thumb_url) if thumb_url else ""
+    api_url = reverse("api_v1_meme_detail", args=[meme.id])
+    folder_url = f"/?folder={quote(meme.folder.name)}"
+
+    desc_parts = [f"{meme.title} - мем из категории «{meme.folder.label}»."]
+    if meme.transcript:
+        snippet = " ".join(meme.transcript.split())
+        if len(snippet) > 130:
+            snippet = snippet[:127].rstrip() + "..."
+        desc_parts.append(f"Речь: {snippet}")
+    elif manual_tags:
+        desc_parts.append(f"Теги: {', '.join(manual_tags[:6])}.")
+    meta_description = " ".join(desc_parts)
+
+    json_ld = {
+        "@context": "https://schema.org",
+        "@type": "VideoObject" if meme.kind == Meme.Kind.VIDEO else "AudioObject",
+        "name": meme.title,
+        "description": meta_description,
+        "url": canonical_url,
+        "contentUrl": media_abs_url,
+        "genre": meme.folder.label,
+    }
+    if meme.added_at:
+        json_ld["uploadDate"] = meme.added_at.isoformat()
+    if thumb_abs_url:
+        json_ld["thumbnailUrl"] = thumb_abs_url
+    iso_dur = _fmt_iso_duration(meme.duration)
+    if iso_dur:
+        json_ld["duration"] = iso_dur
+    if meme.width and meme.height:
+        json_ld["width"] = meme.width
+        json_ld["height"] = meme.height
+    if all_tags:
+        json_ld["keywords"] = ", ".join(all_tags)
+    if meme.transcript:
+        json_ld["transcript"] = meme.transcript
+    if meme.rating_count > 0:
+        json_ld["aggregateRating"] = {
+            "@type": "AggregateRating",
+            "ratingValue": round(float(meme.rating_avg), 1),
+            "ratingCount": meme.rating_count,
+            "bestRating": 5,
+            "worstRating": 1,
+        }
+
+    json_ld_safe = (
+        json.dumps(json_ld, ensure_ascii=False)
+        .replace("<", "\\u003c")
+        .replace(">", "\\u003e")
+        .replace("&", "\\u0026")
+    )
+
+    related_raw = get_related_memes(meme, limit=8)
+    related_memes = [
+        {
+            "id": rel.id,
+            "title": rel.title,
+            "kind": rel.kind,
+            "folder_label": rel.folder.label,
+            "duration_str": _fmt_duration(rel.duration),
+            "thumb_url": reverse("catalog_thumb", args=[rel.id]) if rel.thumb else "",
+            "media_url": reverse("catalog_media", args=[rel.id]),
+            "page_url": rel.get_absolute_url(),
+        }
+        for rel in related_raw
+    ]
+
+    # Важно: служебные поля (source_url, ссылка в админку) передаются ТОЛЬКО админам.
+    context = {
+        "meme_id": meme.id,
+        "title": meme.title,
+        "kind": meme.kind,
+        "kind_label": meme.get_kind_display(),
+        "ext": meme.ext,
+        "status": meme.status,
+        "status_label": meme.get_status_display(),
+        "is_approved": meme.status == Meme.Status.APPROVED,
+        "folder_label": meme.folder.label,
+        "folder_url": folder_url,
+        "duration_str": _fmt_duration(meme.duration),
+        "resolution_str": f"{meme.width}x{meme.height}" if (meme.width and meme.height) else "",
+        "orientation_label": meme.get_orientation_display() if meme.orientation else "",
+        "size_str": _fmt_filesize(meme.size),
+        "added_at": meme.added_at,
+        "views_count": views_count,
+        "downloads_count": meme.downloads_count,
+        "rating_avg": round(float(meme.rating_avg or 0.0), 1),
+        "rating_avg_raw": f"{round(float(meme.rating_avg or 0.0), 1):.1f}",
+        "rating_count": meme.rating_count,
+        "user_rating": int(user_rating) if user_rating is not None else None,
+        "user_rating_raw": str(int(user_rating)) if user_rating is not None else "",
+        "user_authenticated": bool(request.user.is_authenticated),
+        "user_username": request.user.username if request.user.is_authenticated else "",
+        "sidebar": _build_sidebar_context(active_folder_name=meme.folder.name),
+        "transcript": meme.transcript or "",
+        "manual_tags": [{"name": t, "url": f"/?tag={quote(t)}"} for t in manual_tags],
+        "auto_tags": [{"name": t, "url": f"/?tag={quote(t)}"} for t in auto_tags],
+        "media_url": media_url,
+        "download_url": download_url,
+        "thumb_url": thumb_url,
+        "thumb_abs_url": thumb_abs_url,
+        "canonical_url": canonical_url,
+        "api_url": api_url,
+        "meta_description": meta_description,
+        "json_ld_safe": json_ld_safe,
+        "related_memes": related_memes,
+        "is_admin": is_admin,
+    }
+    if is_admin:
+        context["admin_source_url"] = meme.source_url or ""
+        context["admin_change_url"] = reverse("admin:catalog_meme_change", args=[meme.id])
+
+    return render(request, "catalog/meme_detail.html", context)
+
+
 # ---------- Публичное API каталога ----------
 
 @require_GET
@@ -148,7 +470,7 @@ def catalog_list_view(request):
     is_admin = _is_admin(request.user)
 
     raw_q = (request.GET.get("q") or "").strip()
-    folder = (request.GET.get("folder") or "").strip()
+    folder = _resolve_folder_name(request.GET.get("folder") or "")
     dur = (request.GET.get("dur") or "").strip()
     orient = (request.GET.get("orient") or "").strip()
     sort_key = (request.GET.get("sort") or "cat").strip()
@@ -179,7 +501,19 @@ def catalog_list_view(request):
 
     paginator = Paginator(filtered_qs, page_size)
     page_obj = paginator.get_page(page_num)
-    items = [serialize_meme(m, for_admin=is_admin) for m in page_obj.object_list]
+    page_memes = list(page_obj.object_list)
+    user_ratings = {}
+    if request.user.is_authenticated and page_memes:
+        user_ratings = dict(
+            MemeRating.objects.filter(
+                user=request.user,
+                meme_id__in=[m.id for m in page_memes],
+            ).values_list("meme_id", "score")
+        )
+    items = [
+        serialize_meme(m, for_admin=is_admin, user_rating=user_ratings.get(m.id))
+        for m in page_memes
+    ]
 
     # Контекстные счетчики по папкам (без фильтра по папке)
     folder_pool = _apply_filters(
@@ -252,6 +586,7 @@ def catalog_list_view(request):
         "total_pages": paginator.num_pages,
         "has_more": page_obj.has_next(),
         "layout_fixed": layout_fixed,
+        "resolved_folder": folder,
         "folder_total": folder_total,
         "folders": folders_out,
         "all_folders": [f.name for f in all_folders_objs],
@@ -264,7 +599,7 @@ def catalog_list_view(request):
 def catalog_random_view(request):
     is_admin = _is_admin(request.user)
     raw_q = (request.GET.get("q") or "").strip()
-    folder = (request.GET.get("folder") or "").strip()
+    folder = _resolve_folder_name(request.GET.get("folder") or "")
     dur = (request.GET.get("dur") or "").strip()
     orient = (request.GET.get("orient") or "").strip()
     include_tags = [t.strip().lower() for t in (request.GET.get("include") or "").split(",") if t.strip()]
@@ -279,7 +614,75 @@ def catalog_random_view(request):
     meme = qs.select_related("folder", "uploaded_by", "moderated_by").prefetch_related("meme_tags__tag").order_by("?").first()
     if not meme:
         return JsonResponse({"error": "Нет подходящих мемов"}, status=404)
-    return JsonResponse({"item": serialize_meme(meme, for_admin=is_admin)})
+    u_rating = None
+    if request.user.is_authenticated:
+        u_rating = (
+            MemeRating.objects.filter(meme=meme, user=request.user)
+            .values_list("score", flat=True)
+            .first()
+        )
+    return JsonResponse({"item": serialize_meme(meme, for_admin=is_admin, user_rating=u_rating)})
+
+
+@require_POST
+def meme_track_view(request, meme_id: int):
+    """Увеличивает счетчик просмотров мема (вызывается при открытии в модальном окне)."""
+    meme = get_object_or_404(Meme, pk=meme_id)
+    if not _can_access_meme(request.user, meme):
+        return JsonResponse({"error": "Доступ запрещен"}, status=403)
+    if meme.status == Meme.Status.APPROVED:
+        Meme.objects.filter(pk=meme.pk).update(views_count=F("views_count") + 1)
+        meme.refresh_from_db(fields=["views_count"])
+    return JsonResponse({"ok": True, "views_count": meme.views_count})
+
+
+@require_http_methods(["POST", "DELETE"])
+@auth_required
+def meme_rate_view(request, meme_id: int):
+    """
+    Пятизвездочная оценка мема (только авторизованные):
+    - POST {score: 1..5}: ставит целую оценку 1-5; если юзер уже голосовал, возвращает 409 и не меняет оценку.
+    - DELETE: удаляет прошлую оценку текущего юзера, после чего можно проголосовать заново.
+    Общий рейтинг rating_avg всегда считается как float (1 знак после запятой).
+    """
+    meme = get_object_or_404(Meme, pk=meme_id, status=Meme.Status.APPROVED)
+
+    if request.method == "DELETE":
+        MemeRating.objects.filter(meme=meme, user=request.user).delete()
+        avg_val, cnt_val = meme.recompute_rating(save=True)
+        return JsonResponse({
+            "ok": True,
+            "rating_avg": avg_val,
+            "rating_count": cnt_val,
+            "user_rating": None,
+        })
+
+    existing = MemeRating.objects.filter(meme=meme, user=request.user).first()
+    if existing is not None:
+        return JsonResponse(
+            {
+                "error": "Ты уже оценил этот мем",
+                "already_rated": True,
+                "rating_avg": round(float(meme.rating_avg or 0.0), 1),
+                "rating_count": meme.rating_count,
+                "user_rating": int(existing.score),
+            },
+            status=409,
+        )
+
+    body = _parse_json(request)
+    raw_score = body.get("score")
+    if isinstance(raw_score, bool) or not isinstance(raw_score, int) or not (1 <= raw_score <= 5):
+        return JsonResponse({"error": "Оценка должна быть целым числом от 1 до 5"}, status=400)
+
+    MemeRating.objects.create(meme=meme, user=request.user, score=raw_score)
+    avg_val, cnt_val = meme.recompute_rating(save=True)
+    return JsonResponse({
+        "ok": True,
+        "rating_avg": avg_val,
+        "rating_count": cnt_val,
+        "user_rating": raw_score,
+    })
 
 
 # ---------- Стриминг медиа с Range и проверкой доступа ----------
@@ -381,7 +784,10 @@ def media_download_view(request, meme_id: int):
     dl_name = f"{meme.title}{meme.ext or full.suffix}"
     prefix = settings.NGINX_UPLOADS_ACCEL_PREFIX if meme.is_in_uploads else settings.NGINX_MEDIA_ACCEL_PREFIX
     accel = f"{prefix}/{quote(meme.rel_path)}" if prefix else ""
-    return _serve_file_with_range(request, full, download_name=dl_name, accel_url=accel)
+    resp = _serve_file_with_range(request, full, download_name=dl_name, accel_url=accel)
+    if request.method == "GET" and resp.status_code in (200, 206) and meme.status == Meme.Status.APPROVED:
+        Meme.objects.filter(pk=meme.pk).update(downloads_count=F("downloads_count") + 1)
+    return resp
 
 
 @require_GET
@@ -569,6 +975,7 @@ def admin_move_meme_view(request, meme_id: int):
     folder_obj = Folder.get_or_create_by_name(folder_name)
     meme.folder = folder_obj
     meme.title = sanitize_filename(new_name)
+    meme.slug = slugify_ru(meme.title, fallback="meme", max_length=180)
     meme.rel_path = dst.relative_to(media_root).as_posix()
     meme.audio_rel_path = new_audio_rel
     meme.save()

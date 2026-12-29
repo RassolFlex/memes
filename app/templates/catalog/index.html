@@ -20,9 +20,12 @@
   </div>
   <div class="top-controls">
     <select id="sort" class="hbtn" title="Сортировка">
-      <option value="cat">По папкам</option>
+      <option value="cat">По категориям</option>
       <option value="name">По имени</option>
       <option value="new">Сначала новые</option>
+      <option value="popular">По просмотрам</option>
+      <option value="downloads">По скачиваниям</option>
+      <option value="rating">По рейтингу</option>
       <option value="short">Сначала короткие</option>
       <option value="long">Сначала длинные</option>
     </select>
@@ -60,7 +63,7 @@
       <b>Фильтры</b>
       <button class="btn primary" id="asideCloseBtn" type="button">✓ Показать</button>
     </div>
-    <h3>Папки</h3>
+    <h3>Категории</h3>
     <div class="flist" id="folders"></div>
     <h3>Длительность</h3>
     <div class="chips" id="durs"></div>
@@ -96,8 +99,32 @@
     <div class="mplayer" id="mplayer"><button class="mclose" id="mclose" title="Закрыть (Esc)">✕</button></div>
     <div class="mside">
       <div>
-        <h2 id="mtitle"></h2>
+        <h2 id="mtitle"><a id="mtitleLink" class="mtitle-link" href="#"></a></h2>
         <div class="sub" id="msub"></div>
+        <div class="mstats" id="mstats">
+          <span class="mstat" title="Просмотры">👁 <b id="mViews">0</b></span>
+          <span class="mstat" title="Скачивания">⬇ <b id="mDownloads">0</b></span>
+        </div>
+      </div>
+
+      <!-- Пятизвездочный рейтинг -->
+      <div class="rating-box" id="mRatingBox">
+        <div class="lbl">Рейтинг</div>
+        <div class="rating-row">
+          <div class="stars-meter" id="mStars" role="group" aria-label="Оценка мема">
+            <span class="stars-bg" aria-hidden="true">★★★★★</span>
+            <span class="stars-fg" id="mStarsFill" aria-hidden="true">★★★★★</span>
+            <div class="stars-hit">
+              <button type="button" data-star="1" aria-label="1 звезда"></button>
+              <button type="button" data-star="2" aria-label="2 звезды"></button>
+              <button type="button" data-star="3" aria-label="3 звезды"></button>
+              <button type="button" data-star="4" aria-label="4 звезды"></button>
+              <button type="button" data-star="5" aria-label="5 звезд"></button>
+            </div>
+          </div>
+          <span class="rating-summary" id="mRatingSummary">Нет оценок</span>
+        </div>
+        <div class="rating-hint" id="mRatingHint"></div>
       </div>
 
       <!-- Источник: только для админа -->
@@ -123,6 +150,7 @@
       <!-- Основные действия -->
       <div class="row">
         <a class="btn primary" id="bDownloadFile" download>⬇ Скачать</a>
+        <a class="btn" id="bPageLink" href="#">🔗 Страница мема</a>
         <button class="btn" id="bCopyName">Копировать имя</button>
         <button class="btn local-admin-only" id="bCopyPath" hidden title="Путь к файлу в буфер (C)">📋 Путь</button>
         <button class="btn local-admin-only" id="bReveal" hidden title="Открыть папку с выделенным файлом (E)">📂 В проводнике</button>
@@ -341,6 +369,21 @@
       </div>
     </div>
     <div class="dbody" id="tasksBody"></div>
+  </div>
+</div>
+
+<!-- Окно подтверждения смены оценки -->
+<div class="modal" id="rateConfirmModal">
+  <div class="dlbox" style="width:min(380px, 100%)">
+    <div class="dhead-inline">
+      <h2>Хотите поменять оценку?</h2>
+      <button class="btn" id="rateConfirmClose" type="button">✕</button>
+    </div>
+    <div class="hint" id="rateConfirmText" style="margin:0">Прошлая оценка будет удалена, после чего можно поставить новую.</div>
+    <div class="row" style="justify-content:flex-end; margin-top:4px">
+      <button class="btn" id="rateConfirmNo" type="button">Нет</button>
+      <button class="btn primary" id="rateConfirmYes" type="button">Да</button>
+    </div>
   </div>
 </div>
 

@@ -1,0 +1,503 @@
+{% load static %}<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{ title }} - Каталог мемов</title>
+<meta name="description" content="{{ meta_description }}">
+{% if not is_approved %}<meta name="robots" content="noindex, nofollow">{% endif %}
+<link rel="canonical" href="{{ canonical_url }}">
+<meta property="og:type" content="{% if kind == 'audio' %}music.song{% else %}video.other{% endif %}">
+<meta property="og:title" content="{{ title }}">
+<meta property="og:description" content="{{ meta_description }}">
+<meta property="og:url" content="{{ canonical_url }}">
+{% if thumb_abs_url %}<meta property="og:image" content="{{ thumb_abs_url }}">{% endif %}
+<meta property="og:site_name" content="Каталог мемов">
+<link rel="stylesheet" href="{% static 'catalog/app.css' %}">
+<script type="application/ld+json">{{ json_ld_safe|safe }}</script>
+</head>
+<body class="page-detail">
+<header class="topbar detail-topbar">
+  <a href="/" class="logo">Каталог <b>мемов</b></a>
+  <a href="/" class="hbtn sm">← В каталог</a>
+  <button type="button" id="detailFiltersBtn" class="hbtn sm detail-filters-btn">☰ Категории</button>
+  <div class="detail-topbar-right">
+    {% if user_authenticated %}
+      <span class="user-chip">
+        <span>{{ user_username }}</span>
+        {% if is_admin %}<span class="role-badge">admin</span>{% endif %}
+      </span>
+    {% else %}
+      <a href="/?login=1" class="hbtn sm primary-hbtn">Войти</a>
+    {% endif %}
+  </div>
+</header>
+
+<main>
+  <aside id="aside">
+    <div class="aside-mob-head">
+      <b>Навигация</b>
+      <button class="btn primary" id="asideCloseBtn" type="button">✕ Закрыть</button>
+    </div>
+    <h3>Категории</h3>
+    <div class="flist">
+      <a href="/" class="flink"><span>Все мемы</span><span class="n">{{ sidebar.folder_total }}</span></a>
+      {% for f in sidebar.folders %}
+        <a href="{{ f.url }}" class="flink {% if f.active %}on{% endif %}">
+          <span>{{ f.label }}</span>
+          <span class="n">{{ f.count }}</span>
+        </a>
+      {% endfor %}
+    </div>
+    <h3>Длительность</h3>
+    <div class="chips">
+      {% for d in sidebar.durs %}
+        <a href="{{ d.url }}" class="chip">{{ d.label }}</a>
+      {% endfor %}
+    </div>
+    <h3>Ориентация</h3>
+    <div class="chips">
+      {% for o in sidebar.orients %}
+        <a href="{{ o.url }}" class="chip">{{ o.label }}</a>
+      {% endfor %}
+    </div>
+    {% if sidebar.manual_tags %}
+      <h3>Теги</h3>
+      <div class="chips">
+        {% for t in sidebar.manual_tags %}
+          <a href="{{ t.url }}" class="chip">{{ t.name }} <span class="n">{{ t.count }}</span></a>
+        {% endfor %}
+      </div>
+    {% endif %}
+    {% if sidebar.auto_tags %}
+      <h3>Служебные</h3>
+      <div class="chips">
+        {% for t in sidebar.auto_tags %}
+          <a href="{{ t.url }}" class="chip auto">{{ t.name }} <span class="n">{{ t.count }}</span></a>
+        {% endfor %}
+      </div>
+    {% endif %}
+  </aside>
+
+  <section id="content" class="detail-content">
+    <div class="detail-wrap">
+      <article class="detail-card">
+        <div class="detail-player">
+          {% if kind == "audio" %}
+            <div class="detail-audio-stage">
+              <div class="detail-audio-icon" aria-hidden="true">🔊</div>
+              <audio id="detailPlayer" controls preload="metadata" src="{{ media_url }}"></audio>
+            </div>
+          {% else %}
+            <video
+              id="detailPlayer"
+              controls
+              playsinline
+              preload="metadata"
+              src="{{ media_url }}"
+              {% if thumb_url %}poster="{{ thumb_url }}"{% endif %}
+            ></video>
+          {% endif %}
+        </div>
+
+        <div class="detail-info">
+          <div class="detail-head">
+            <h1>{{ title }}</h1>
+            <div class="detail-folder-row">
+              <a href="{{ folder_url }}" class="detail-folder-link">{{ folder_label }}</a>
+              {% if not is_approved %}
+                <span class="status-pill {{ status }}">{{ status_label }}</span>
+              {% endif %}
+            </div>
+          </div>
+
+          <dl class="detail-meta-grid">
+            <div class="detail-meta-item">
+              <dt>Просмотры</dt>
+              <dd id="detailViewsCount">{{ views_count }}</dd>
+            </div>
+            <div class="detail-meta-item">
+              <dt>Скачивания</dt>
+              <dd id="detailDownloadsCount">{{ downloads_count }}</dd>
+            </div>
+            {% if duration_str %}
+              <div class="detail-meta-item">
+                <dt>Длительность</dt>
+                <dd>{{ duration_str }}</dd>
+              </div>
+            {% endif %}
+            {% if resolution_str %}
+              <div class="detail-meta-item">
+                <dt>Разрешение</dt>
+                <dd>{{ resolution_str }}</dd>
+              </div>
+            {% endif %}
+            {% if orientation_label %}
+              <div class="detail-meta-item">
+                <dt>Ориентация</dt>
+                <dd>{{ orientation_label }}</dd>
+              </div>
+            {% endif %}
+            {% if size_str %}
+              <div class="detail-meta-item">
+                <dt>Размер</dt>
+                <dd>{{ size_str }}</dd>
+              </div>
+            {% endif %}
+            {% if added_at %}
+              <div class="detail-meta-item">
+                <dt>Добавлен</dt>
+                <dd>{{ added_at|date:"d.m.Y" }}</dd>
+              </div>
+            {% endif %}
+            <div class="detail-meta-item">
+              <dt>Формат</dt>
+              <dd>{{ kind_label }}{% if ext %} ({{ ext }}){% endif %}</dd>
+            </div>
+          </dl>
+
+          {% if is_approved %}
+            <div
+              class="rating-box"
+              id="detailRatingBox"
+              data-meme-id="{{ meme_id }}"
+              data-auth="{{ user_authenticated|yesno:'true,false' }}"
+              data-avg="{{ rating_avg_raw }}"
+              data-count="{{ rating_count }}"
+              data-user-rating="{{ user_rating_raw }}"
+            >
+              <div class="lbl">Рейтинг</div>
+              <div class="rating-row">
+                <div class="stars-meter" id="detailStars" role="group" aria-label="Оценка мема">
+                  <span class="stars-bg" aria-hidden="true">★★★★★</span>
+                  <span class="stars-fg" id="detailStarsFill" aria-hidden="true">★★★★★</span>
+                  <div class="stars-hit">
+                    <button type="button" data-star="1" aria-label="1 звезда"></button>
+                    <button type="button" data-star="2" aria-label="2 звезды"></button>
+                    <button type="button" data-star="3" aria-label="3 звезды"></button>
+                    <button type="button" data-star="4" aria-label="4 звезды"></button>
+                    <button type="button" data-star="5" aria-label="5 звезд"></button>
+                  </div>
+                </div>
+                <span class="rating-summary" id="detailRatingSummary"></span>
+              </div>
+              <div class="rating-hint" id="detailRatingHint">
+                {% if not user_authenticated %}
+                  <a href="/?login=1" class="rating-login-link">Войдите, чтобы поставить оценку</a>
+                {% endif %}
+              </div>
+            </div>
+          {% endif %}
+
+          <div class="row detail-actions">
+            <a class="btn primary" id="detailDownloadBtn" href="{{ download_url }}" download>⬇ Скачать файл</a>
+            <button type="button" class="btn" id="copyLinkBtn" data-copy="{{ canonical_url }}">🔗 Копировать ссылку</button>
+            <button type="button" class="btn" id="copyNameBtn" data-copy="{{ title }}">Копировать имя</button>
+          </div>
+
+          {% if manual_tags or auto_tags %}
+            <div class="detail-section">
+              <div class="lbl">Теги</div>
+              <div class="chips">
+                {% for tag in manual_tags %}
+                  <a class="chip" href="{{ tag.url }}">{{ tag.name }}</a>
+                {% endfor %}
+                {% for tag in auto_tags %}
+                  <a class="chip auto" href="{{ tag.url }}">{{ tag.name }}</a>
+                {% endfor %}
+              </div>
+            </div>
+          {% endif %}
+
+          {% if transcript %}
+            <div class="detail-section">
+              <div class="lbl">Что говорят</div>
+              <div class="mtext-ro">{{ transcript }}</div>
+            </div>
+          {% endif %}
+
+          {% if is_admin %}
+            <div class="detail-admin-box">
+              <div class="lbl">Админ-данные</div>
+              {% if admin_source_url %}
+                <div class="detail-admin-row">
+                  <span class="hint" style="margin:0">Источник:</span>
+                  <a href="{{ admin_source_url }}" class="msource" target="_blank" rel="noopener noreferrer">{{ admin_source_url }}</a>
+                </div>
+              {% endif %}
+              <div class="row">
+                <a class="btn" href="{{ admin_change_url }}" target="_blank" rel="noopener">Редактировать в Django Admin</a>
+              </div>
+            </div>
+          {% endif %}
+        </div>
+      </article>
+
+      {% if related_memes %}
+        <section class="related-section">
+          <h2>Похожие мемы</h2>
+          <div class="related-grid">
+            {% for rel in related_memes %}
+              <a class="card related-card" href="{{ rel.page_url }}">
+                <div class="thumb">
+                  {% if rel.kind == "audio" %}
+                    <div class="audio-ph">🔊</div>
+                  {% elif rel.thumb_url %}
+                    <img class="bg" src="{{ rel.thumb_url }}" alt="" loading="lazy">
+                    <img class="fg" src="{{ rel.thumb_url }}" alt="{{ rel.title }}" loading="lazy">
+                  {% else %}
+                    <video class="fg" src="{{ rel.media_url }}#t=0.5" preload="metadata" muted></video>
+                  {% endif %}
+                  {% if rel.duration_str %}<span class="badge">{{ rel.duration_str }}</span>{% endif %}
+                </div>
+                <div class="meta">
+                  <div class="title title-link" title="{{ rel.title }}">{{ rel.title }}</div>
+                  <div class="sub">{{ rel.folder_label }}</div>
+                </div>
+              </a>
+            {% endfor %}
+          </div>
+        </section>
+      {% endif %}
+    </div>
+  </section>
+</main>
+
+<!-- Окно подтверждения смены оценки -->
+<div class="modal" id="rateConfirmModal">
+  <div class="dlbox" style="width:min(380px, 100%)">
+    <div class="dhead-inline">
+      <h2>Хотите поменять оценку?</h2>
+      <button class="btn" id="rateConfirmClose" type="button">✕</button>
+    </div>
+    <div class="hint" id="rateConfirmText" style="margin:0">Прошлая оценка будет удалена, после чего можно поставить новую.</div>
+    <div class="row" style="justify-content:flex-end; margin-top:4px">
+      <button class="btn" id="rateConfirmNo" type="button">Нет</button>
+      <button class="btn primary" id="rateConfirmYes" type="button">Да</button>
+    </div>
+  </div>
+</div>
+
+<div class="toast" id="toast"></div>
+
+<script>
+(() => {
+  "use strict";
+  const store = {
+    get(k, d) {
+      try {
+        const v = localStorage.getItem("memes:" + k);
+        return v === null ? d : JSON.parse(v);
+      } catch {
+        return d;
+      }
+    },
+    set(k, v) {
+      try {
+        localStorage.setItem("memes:" + k, JSON.stringify(v));
+      } catch {}
+    }
+  };
+
+  function getCookie(name) {
+    const m = document.cookie.match(new RegExp("(?:^|; )" + name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + "=([^;]*)"));
+    return m ? decodeURIComponent(m[1]) : "";
+  }
+
+  const player = document.getElementById("detailPlayer");
+  if (player) {
+    const savedVol = Number(store.get("vol", 0.8));
+    player.volume = Number.isFinite(savedVol) ? Math.max(0, Math.min(1, savedVol)) : 0.8;
+    player.muted = !!store.get("volMuted", false);
+    player.addEventListener("volumechange", () => {
+      store.set("vol", player.volume);
+      store.set("volMuted", player.muted);
+    });
+  }
+
+  const toastEl = document.getElementById("toast");
+  let toastTimer = null;
+  function showToast(msg) {
+    if (!toastEl) return;
+    toastEl.textContent = msg;
+    toastEl.classList.add("show");
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => toastEl.classList.remove("show"), 2000);
+  }
+
+  async function copyText(text, msg) {
+    try {
+      await navigator.clipboard.writeText(text);
+    } catch {
+      const ta = document.createElement("textarea");
+      ta.value = text;
+      document.body.appendChild(ta);
+      ta.select();
+      document.execCommand("copy");
+      ta.remove();
+    }
+    showToast(msg);
+  }
+
+  // Мобильная шторка сайдбара
+  const aside = document.getElementById("aside");
+  const openBtn = document.getElementById("detailFiltersBtn");
+  const closeBtn = document.getElementById("asideCloseBtn");
+  if (openBtn && aside) openBtn.addEventListener("click", () => aside.classList.toggle("mob"));
+  if (closeBtn && aside) closeBtn.addEventListener("click", () => aside.classList.remove("mob"));
+  document.addEventListener("keydown", e => {
+    if (e.key === "Escape" && aside && aside.classList.contains("mob")) aside.classList.remove("mob");
+  });
+
+  // Копирование ссылки и имени
+  const copyLinkBtn = document.getElementById("copyLinkBtn");
+  if (copyLinkBtn) {
+    copyLinkBtn.addEventListener("click", () => copyText(copyLinkBtn.dataset.copy || window.location.href, "Ссылка скопирована"));
+  }
+  const copyNameBtn = document.getElementById("copyNameBtn");
+  if (copyNameBtn) {
+    copyNameBtn.addEventListener("click", () => copyText(copyNameBtn.dataset.copy || "", "Имя скопировано"));
+  }
+
+  // Обновляем счетчик скачиваний в UI при клике на скачивание
+  const dlBtn = document.getElementById("detailDownloadBtn");
+  const dlCounter = document.getElementById("detailDownloadsCount");
+  if (dlBtn && dlCounter) {
+    dlBtn.addEventListener("click", () => {
+      const cur = parseInt(dlCounter.textContent || "0", 10) || 0;
+      dlCounter.textContent = String(cur + 1);
+    });
+  }
+
+  // Пятизвездочный рейтинг:
+  // - по умолчанию звезды закрашены на % по общему float-рейтингу
+  // - юзер ставит только целое 1..5, ховер работает только если еще не голосовал
+  // - при клике уже проголосовавшим открывается диалог "Хотите поменять оценку?" -> DELETE
+  const rBox = document.getElementById("detailRatingBox");
+  const rcModal = document.getElementById("rateConfirmModal");
+  const rcText = document.getElementById("rateConfirmText");
+  const rcYes = document.getElementById("rateConfirmYes");
+  const rcNo = document.getElementById("rateConfirmNo");
+  const rcClose = document.getElementById("rateConfirmClose");
+
+  function closeRateConfirm() { if (rcModal) rcModal.classList.remove("open"); }
+  if (rcNo) rcNo.addEventListener("click", closeRateConfirm);
+  if (rcClose) rcClose.addEventListener("click", closeRateConfirm);
+  if (rcModal) rcModal.addEventListener("click", e => { if (e.target === rcModal) closeRateConfirm(); });
+  document.addEventListener("keydown", e => {
+    if (e.key === "Escape" && rcModal && rcModal.classList.contains("open")) closeRateConfirm();
+  });
+
+  if (rBox) {
+    const memeId = rBox.dataset.memeId;
+    const isAuth = rBox.dataset.auth === "true";
+    const fmtR = v => Number(v || 0).toFixed(1).replace(".", ",");
+
+    let avg = Number(String(rBox.dataset.avg || "0").replace(",", ".")) || 0;
+    let count = parseInt(rBox.dataset.count || "0", 10) || 0;
+    let userRating = rBox.dataset.userRating ? parseInt(rBox.dataset.userRating, 10) : null;
+    let hoverStar = 0;
+
+    const meterEl = document.getElementById("detailStars");
+    const fillEl = document.getElementById("detailStarsFill");
+    const hitBtns = [...meterEl.querySelectorAll("[data-star]")];
+    const summaryEl = document.getElementById("detailRatingSummary");
+    const hintEl = document.getElementById("detailRatingHint");
+
+    function renderStars() {
+      const canHover = isAuth && userRating === null;
+      const pct = canHover && hoverStar > 0
+        ? (hoverStar / 5) * 100
+        : Math.max(0, Math.min(100, (avg / 5) * 100));
+      fillEl.style.width = pct.toFixed(2) + "%";
+      meterEl.classList.toggle("interactive", isAuth);
+      meterEl.classList.toggle("locked", isAuth && userRating !== null);
+      hitBtns.forEach(btn => { btn.disabled = !isAuth; });
+
+      summaryEl.textContent = count > 0 ? `${fmtR(avg)} (${count})` : "Нет оценок";
+      if (isAuth) {
+        if (canHover && hoverStar > 0) {
+          hintEl.textContent = `Поставить оценку: ${hoverStar} из 5`;
+        } else if (userRating !== null) {
+          hintEl.textContent = `Твоя оценка: ${userRating} из 5 (кликни по звездам, чтобы изменить)`;
+        } else {
+          hintEl.textContent = "Наведи и кликни по звездам, чтобы оценить";
+        }
+      }
+    }
+
+    async function submitVote(score) {
+      try {
+        const resp = await fetch(`/api/memes/${memeId}/rate`, {
+          method: "POST",
+          credentials: "same-origin",
+          headers: {
+            "Content-Type": "application/json",
+            "X-CSRFToken": getCookie("csrftoken"),
+          },
+          body: JSON.stringify({ score }),
+        });
+        const data = await resp.json().catch(() => ({}));
+        if (!resp.ok || data.error) throw new Error(data.error || ("HTTP " + resp.status));
+        avg = Number(data.rating_avg || 0);
+        count = parseInt(data.rating_count || 0, 10) || 0;
+        userRating = parseInt(data.user_rating, 10);
+        hoverStar = 0;
+        renderStars();
+        showToast(`Оценка ${userRating}/5 сохранена`);
+      } catch (err) {
+        showToast("Ошибка: " + err.message);
+      }
+    }
+
+    async function removeVote() {
+      try {
+        const resp = await fetch(`/api/memes/${memeId}/rate`, {
+          method: "DELETE",
+          credentials: "same-origin",
+          headers: { "X-CSRFToken": getCookie("csrftoken") },
+        });
+        const data = await resp.json().catch(() => ({}));
+        if (!resp.ok || data.error) throw new Error(data.error || ("HTTP " + resp.status));
+        avg = Number(data.rating_avg || 0);
+        count = parseInt(data.rating_count || 0, 10) || 0;
+        userRating = null;
+        hoverStar = 0;
+        closeRateConfirm();
+        renderStars();
+        showToast("Прошлая оценка удалена - можно выбрать новую");
+      } catch (err) {
+        showToast("Ошибка: " + err.message);
+      }
+    }
+
+    if (rcYes) rcYes.addEventListener("click", removeVote);
+
+    if (isAuth) {
+      hitBtns.forEach(btn => {
+        const starVal = parseInt(btn.dataset.star, 10);
+        btn.addEventListener("mouseenter", () => {
+          if (userRating !== null) return;
+          hoverStar = starVal;
+          renderStars();
+        });
+        btn.addEventListener("click", () => {
+          if (userRating !== null) {
+            if (rcText) rcText.textContent = `Твоя текущая оценка: ${userRating} из 5. Прошлая оценка будет удалена, и ты сможешь выбрать новую.`;
+            if (rcModal) rcModal.classList.add("open");
+            return;
+          }
+          submitVote(starVal);
+        });
+      });
+      meterEl.addEventListener("mouseleave", () => {
+        if (hoverStar !== 0) { hoverStar = 0; renderStars(); }
+      });
+    }
+
+    renderStars();
+  }
+})();
+</script>
+</body>
+</html>

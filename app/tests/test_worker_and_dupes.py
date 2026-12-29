@@ -57,7 +57,7 @@ class WorkerDupesAndScannerTests(TestCase):
             )
 
     def test_dupes_detection_and_ignore(self):
-        f = Folder.get_or_create_by_name("09 Смех и ирония")
+        f = Folder.get_or_create_by_name("Смех и ирония")
         m1 = Meme.objects.create(
             rel_path=f"{f.name}/Мем один.mp4", folder=f, title="Мем один",
             kind=Meme.Kind.VIDEO, ext=".mp4", size=50000, duration=5.0,
@@ -92,7 +92,7 @@ class WorkerDupesAndScannerTests(TestCase):
         # Выполнение задачи сканирования через воркер
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            (root / "01 Приветствия и начало").mkdir()
+            (root / "Приветствия и начало").mkdir()
             with override_settings(MEMES_MEDIA_ROOT=root, MEMES_THUMBS_ROOT=root / "_thumbs"):
                 t = enqueue_task(BackgroundTask.TaskType.SCAN)
                 done = run_worker_once()
@@ -103,8 +103,8 @@ class WorkerDupesAndScannerTests(TestCase):
     def test_scanner_preserves_metadata_on_rename_and_move(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            d1 = root / "00 Новые (разобрать)"
-            d2 = root / "09 Смех и ирония"
+            d1 = root / "Новые (разобрать)"
+            d2 = root / "Смех и ирония"
             d1.mkdir()
             d2.mkdir()
             src = d1 / "Смешной ролик.mp4"
@@ -131,7 +131,7 @@ class WorkerDupesAndScannerTests(TestCase):
                 self.assertEqual(Meme.objects.count(), 1)
                 meme.refresh_from_db()
                 self.assertEqual(meme.title, "Переименованный")
-                self.assertEqual(meme.folder.name, "09 Смех и ирония")
+                self.assertEqual(meme.folder.name, "Смех и ирония")
                 self.assertEqual(meme.source_url, "https://example.com/orig")
                 self.assertEqual(meme.transcript, "привет мир")
                 self.assertEqual(meme.get_manual_tag_names(), ["смех"])

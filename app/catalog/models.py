@@ -2,10 +2,32 @@ import re
 from datetime import date
 
 from django.conf import settings
+from django.core.validators import MaxValueValidator, MinValueValidator
 from django.db import models
+from django.db.models import Avg, Count
+from django.urls import reverse
 from django.utils.text import slugify
 
-INBOX_FOLDER_NAME = "00 Новые (разобрать)"
+INBOX_FOLDER_NAME = "Новые (разобрать)"
+
+DEFAULT_FOLDER_ORDER = {
+    "Новые (разобрать)": 0,
+    "Приветствия и начало": 1,
+    "Концовки и прощания": 2,
+    "Шок и пиздец": 3,
+    "Непонимание и вопросы": 4,
+    "Злость и раздражение": 5,
+    "Одобрение и восторг": 6,
+    "Хуйня и разочарование": 7,
+    "Отказ и посыл": 8,
+    "Смех и ирония": 9,
+    "Грусть и фейлы": 10,
+    "Экшен и движ": 11,
+    "Игры и геймдев": 12,
+    "Сценки и ситуации": 13,
+    "Гринскрин, фоны, футажи": 14,
+    "Звуки": 15,
+}
 
 _RU_TRANS = str.maketrans({
     "а": "a", "б": "b", "в": "v", "г": "g", "д": "d", "е": "e", "ё": "e",
@@ -19,10 +41,10 @@ _EN_LAYOUT = "qwertyuiop[]asdfghjkl;'zxcvbnm,.`"
 _RU_LAYOUT = "йцукенгшщзхъфывапролджэячсмитьбюё"
 
 
-def slugify_ru(value: str, fallback: str = "item") -> str:
+def slugify_ru(value: str, fallback: str = "item", max_length: int = 140) -> str:
     trans = (value or "").lower().translate(_RU_TRANS)
-    slug = slugify(trans)
-    return slug[:140] or fallback
+    slug = slugify(trans)[:max_length].strip("-")
+    return slug or fallback
 
 
 def normalize_search_text(value: str) -> str:
@@ -44,8 +66,12 @@ def folder_label(name: str) -> str:
 
 
 def parse_folder_order(name: str) -> int:
-    m = re.match(r"^(\d+)", (name or "").strip())
-    return int(m.group(1)) if m else 999
+    clean = (name or "").strip()
+    m = re.match(r"^(\d+)", clean)
+    if m:
+        return int(m.group(1))
+    label = folder_label(clean)
+    return DEFAULT_FOLDER_ORDER.get(label, 999)
 
 
 class Folder(models.Model):
@@ -70,7 +96,7 @@ class Folder(models.Model):
     def save(self, *args, **kwargs):
         if self.sort_order == 999:
             self.sort_order = parse_folder_order(self.name)
-        if not self.is_inbox and self.name == INBOX_FOLDER_NAME:
+        if not self.is_inbox and folder_label(self.name) == INBOX_FOLDER_NAME:
             self.is_inbox = True
         if not self.slug:
             base = slugify_ru(self.name, fallback="folder")
@@ -91,7 +117,7 @@ class Folder(models.Model):
         return cls.objects.create(
             name=clean,
             sort_order=parse_folder_order(clean),
-            is_inbox=(clean == INBOX_FOLDER_NAME),
+            is_inbox=(folder_label(clean) == INBOX_FOLDER_NAME),
         )
 
 
@@ -148,6 +174,7 @@ class Meme(models.Model):
     is_in_uploads = models.BooleanField("В карантине загрузок", default=False, db_index=True)
     folder = models.ForeignKey(Folder, on_delete=models.PROTECT, related_name="memes", verbose_name="Папка")
     title = models.CharField("Название", max_length=255, db_index=True)
+    slug = models.SlugField("URL-слаг", max_length=180, blank=True, db_index=True)
     kind = models.CharField("Тип", max_length=16, choices=Kind.choices, default=Kind.VIDEO, db_index=True)
     ext = models.CharField("Расширение", max_length=16, default="")
     size = models.BigIntegerField("Размер (байт)", default=0, db_index=True)
@@ -203,6 +230,10 @@ class Meme(models.Model):
     moderated_at = models.DateTimeField("Дата модерации", null=True, blank=True)
 
     added_at = models.DateField("Дата добавления", default=date.today, db_index=True)
+    views_count = models.PositiveIntegerField("Просмотры", default=0, db_index=True)
+    downloads_count = models.PositiveIntegerField("Скачивания", default=0, db_index=True)
+    rating_avg = models.FloatField("Средний рейтинг", default=0.0, db_index=True)
+    rating_count = models.PositiveIntegerField("Количество оценок", default=0, db_index=True)
     created_at = models.DateTimeField("Создан в БД", auto_now_add=True)
     updated_at = models.DateTimeField("Обновлен в БД", auto_now=True)
 
@@ -221,6 +252,51 @@ class Meme(models.Model):
 
     def __str__(self) -> str:
         return f"{self.title} ({self.folder.name})"
+
+    @classmethod
+    def from_db(cls, db, field_names, values):
+        instance = super().from_db(db, field_names, values)
+        if "title" in field_names:
+            instance._initial_title = values[field_names.index("title")]
+        else:
+            instance._initial_title = None
+        return instance
+
+    def save(self, *args, **kwargs):
+        update_fields = kwargs.get("update_fields")
+        if update_fields is None:
+            orig_title = getattr(self, "_initial_title", None)
+            if not self.slug or (orig_title is not None and self.title != orig_title):
+                self.slug = slugify_ru(self.title, fallback="meme", max_length=180)
+        else:
+            uf = set(update_fields)
+            if "title" in uf and "slug" not in uf:
+                self.slug = slugify_ru(self.title, fallback="meme", max_length=180)
+                uf.add("slug")
+                kwargs["update_fields"] = list(uf)
+            elif "slug" in uf and not self.slug:
+                self.slug = slugify_ru(self.title, fallback="meme", max_length=180)
+        super().save(*args, **kwargs)
+        self._initial_title = self.title
+
+    def get_absolute_url(self) -> str:
+        return reverse(
+            "catalog_meme_detail",
+            kwargs={
+                "meme_id": self.id,
+                "slug": self.slug or slugify_ru(self.title, fallback="meme", max_length=180),
+            },
+        )
+
+    def recompute_rating(self, save: bool = True) -> tuple[float, int]:
+        agg = MemeRating.objects.filter(meme=self).aggregate(avg=Avg("score"), cnt=Count("id"))
+        avg_val = round(float(agg["avg"] or 0.0), 1)
+        cnt_val = int(agg["cnt"] or 0)
+        self.rating_avg = avg_val
+        self.rating_count = cnt_val
+        if save and self.pk:
+            Meme.objects.filter(pk=self.pk).update(rating_avg=avg_val, rating_count=cnt_val)
+        return avg_val, cnt_val
 
     def get_manual_tag_names(self) -> list[str]:
         return list(
@@ -299,6 +375,35 @@ class MemeTag(models.Model):
         ]
         verbose_name = "Связь мем-тег"
         verbose_name_plural = "Связи мем-тег"
+
+
+class MemeRating(models.Model):
+    meme = models.ForeignKey(Meme, on_delete=models.CASCADE, related_name="ratings", verbose_name="Мем")
+    user = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.CASCADE,
+        related_name="meme_ratings",
+        verbose_name="Пользователь",
+    )
+    score = models.PositiveSmallIntegerField(
+        "Оценка (1-5)",
+        validators=[MinValueValidator(1), MaxValueValidator(5)],
+    )
+    created_at = models.DateTimeField("Создана", auto_now_add=True)
+    updated_at = models.DateTimeField("Обновлена", auto_now=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=["meme", "user"], name="uniq_meme_user_rating"),
+        ]
+        indexes = [
+            models.Index(fields=["meme", "score"]),
+        ]
+        verbose_name = "Оценка мема"
+        verbose_name_plural = "Оценки мемов"
+
+    def __str__(self) -> str:
+        return f"{self.meme.title} - {self.user.username}: {self.score}/5"
 
 
 class IgnoredDupePair(models.Model):

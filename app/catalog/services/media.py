@@ -12,7 +12,7 @@ from urllib.parse import urlparse
 
 from django.conf import settings
 
-from catalog.models import INBOX_FOLDER_NAME, Meme
+from catalog.models import INBOX_FOLDER_NAME, Meme, folder_label
 
 VIDEO_EXT = {".mp4", ".mov", ".webm", ".mkv", ".m4v", ".avi", ".gif"}
 AUDIO_EXT = {".wav", ".mp3", ".m4a", ".ogg", ".flac", ".aac", ".opus"}
@@ -312,7 +312,7 @@ def compute_auto_tags(rel_path: str, title: str, duration: float | None, kind: s
         tags.append("длинный")
     elif 0 < d <= 3:
         tags.append("короткий")
-    if (folder_name or rel_path or "").startswith(INBOX_FOLDER_NAME):
+    if folder_label(folder_name or rel_path or "").startswith(INBOX_FOLDER_NAME):
         tags.append("не разобрано")
     if has_audio_track:
         tags.append("есть аудиодорожка")

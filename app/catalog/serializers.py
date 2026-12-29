@@ -5,11 +5,12 @@ from pathlib import Path
 from django.conf import settings
 from django.urls import reverse
 
-from .models import BackgroundTask, Meme
+from .models import BackgroundTask, Meme, slugify_ru
 
 
 def serialize_meme(meme: Meme, *, for_admin: bool = False, include_owner_details: bool = False,
-                   manual_tags: list[str] | None = None, auto_tags: list[str] | None = None) -> dict:
+                   manual_tags: list[str] | None = None, auto_tags: list[str] | None = None,
+                   user_rating: int | None = None) -> dict:
     """
     ВАЖНО: Поля `source`, `rel_path`, `full_path`, `audio_rel_path`, `dhash`, `moderated_by`
     НИКОГДА не отдаются обычным пользователям и гостям.
@@ -35,8 +36,11 @@ def serialize_meme(meme: Meme, *, for_admin: bool = False, include_owner_details
 
     data = {
         "id": meme.id,
+        "slug": meme.slug or slugify_ru(meme.title, fallback="meme", max_length=180),
+        "page_url": meme.get_absolute_url(),
         "name": meme.title,
         "cat": meme.folder.name,
+        "cat_label": meme.folder.label,
         "cat_slug": meme.folder.slug,
         "kind": meme.kind,
         "ext": meme.ext,
@@ -49,6 +53,11 @@ def serialize_meme(meme: Meme, *, for_admin: bool = False, include_owner_details
         "w": meme.width,
         "h": meme.height,
         "size": meme.size,
+        "views_count": meme.views_count,
+        "downloads_count": meme.downloads_count,
+        "rating_avg": round(float(meme.rating_avg or 0.0), 1),
+        "rating_count": meme.rating_count,
+        "user_rating": int(user_rating) if user_rating is not None else None,
         "status": meme.status,
         "media_url": reverse("catalog_media", args=[meme.id]),
         "download_url": reverse("catalog_download_file", args=[meme.id]),

@@ -87,3 +87,34 @@ class LegacyJsonMigrationTests(TestCase):
         self.assertGreater(res["memes_created"], 0)
         self.assertGreater(Folder.objects.count(), 0)
         self.assertTrue(Meme.objects.filter(source_url__startswith="http").exists())
+
+    def test_strip_folder_number_prefixes_migration(self):
+        import importlib
+        from django.apps import apps as django_apps
+
+        f = Folder.objects.create(name="03 Шок и пиздец", slug="03-shok-i-pizdets", sort_order=3, is_inbox=False)
+        f_in = Folder.objects.create(name="00 Новые (разобрать)", slug="00-novye-razobrat", sort_order=0, is_inbox=False)
+        m = Meme.objects.create(
+            rel_path="03 Шок и пиздец/Ролик.mp4",
+            audio_rel_path="03 Шок и пиздец/Ролик.wav",
+            folder=f,
+            title="Ролик",
+            kind=Meme.Kind.VIDEO,
+            ext=".mp4",
+            status=Meme.Status.APPROVED,
+        )
+
+        mig = importlib.import_module("catalog.migrations.0005_strip_folder_number_prefixes")
+        mig.strip_folder_prefixes(django_apps, None)
+
+        f.refresh_from_db()
+        f_in.refresh_from_db()
+        m.refresh_from_db()
+        self.assertEqual(f.name, "Шок и пиздец")
+        self.assertEqual(f.slug, "shok-i-pizdets")
+        self.assertEqual(f.sort_order, 3)
+        self.assertEqual(f_in.name, "Новые (разобрать)")
+        self.assertEqual(f_in.slug, "novye-razobrat")
+        self.assertTrue(f_in.is_inbox)
+        self.assertEqual(m.rel_path, "Шок и пиздец/Ролик.mp4")
+        self.assertEqual(m.audio_rel_path, "Шок и пиздец/Ролик.wav")

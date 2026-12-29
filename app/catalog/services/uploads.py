@@ -8,7 +8,7 @@ from pathlib import Path
 from django.conf import settings
 from django.utils import timezone
 
-from catalog.models import INBOX_FOLDER_NAME, BackgroundTask, Folder, Meme
+from catalog.models import INBOX_FOLDER_NAME, BackgroundTask, Folder, Meme, slugify_ru
 from catalog.services.media import (
     ALLOWED_MEDIA_EXT,
     VIDEO_EXT,
@@ -202,6 +202,7 @@ def approve_meme(meme: Meme, admin_user, *, folder_name: str | None = None, titl
         meme.title = new_title
 
     meme.folder = folder_obj
+    meme.slug = slugify_ru(meme.title, fallback="meme", max_length=180)
     if transcript is not None:
         meme.transcript = transcript.strip()
         meme.transcript_checked = True
