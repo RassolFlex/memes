@@ -65,6 +65,7 @@ INSTALLED_APPS = [
 MIDDLEWARE = [
     "django.middleware.security.SecurityMiddleware",
     "whitenoise.middleware.WhiteNoiseMiddleware",
+    "config.middleware.JsonBodyLimitMiddleware",
     "django.contrib.sessions.middleware.SessionMiddleware",
     "django.middleware.common.CommonMiddleware",
     "django.middleware.csrf.CsrfViewMiddleware",
@@ -161,21 +162,41 @@ STORAGES = {
 
 DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
 
-# Сессии и безопасность cookie
+# Сессии и безопасность cookie / заголовков
 SESSION_COOKIE_AGE = 60 * 60 * 24 * 30  # 30 дней
 SESSION_COOKIE_HTTPONLY = True
 SESSION_COOKIE_SAMESITE = "Lax"
 CSRF_COOKIE_SAMESITE = "Lax"
 SESSION_COOKIE_SECURE = env_bool("SESSION_COOKIE_SECURE", not DEBUG and not LOCAL_MODE)
 CSRF_COOKIE_SECURE = env_bool("CSRF_COOKIE_SECURE", not DEBUG and not LOCAL_MODE)
+SECURE_CONTENT_TYPE_NOSNIFF = True
+X_FRAME_OPTIONS = "DENY"
+SECURE_REFERRER_POLICY = "strict-origin-when-cross-origin"
 
-# Хранилище медиа (media/YYYY/MM/мем.mp4), превью и загрузок пользователей
+TRUST_PROXY_HEADERS = env_bool("TRUST_PROXY_HEADERS", not DEBUG and not LOCAL_MODE)
+if TRUST_PROXY_HEADERS:
+    SECURE_PROXY_SSL_HEADER = ("HTTP_X_FORWARDED_PROTO", "https")
+    USE_X_FORWARDED_HOST = True
+
+# Кэш (для rate-limit авторизации; на VPS можно заменить на Redis)
+CACHES = {
+    "default": {
+        "BACKEND": "django.core.cache.backends.locmem.LocMemCache",
+        "LOCATION": "memes-catalog-cache",
+    }
+}
+ENABLE_RATE_LIMIT = env_bool("ENABLE_RATE_LIMIT", not IS_TESTING)
+AUTH_RATE_LIMIT_PER_MIN = env_int("AUTH_RATE_LIMIT_PER_MIN", 20)
+
+# Хранилище медиа (media/YYYY/MM/мем.mp4), превью, загрузок и мягкой корзины
 MEMES_MEDIA_ROOT = Path(os.getenv("MEMES_MEDIA_ROOT", str(BASE_DIR / "media"))).resolve()
 MEMES_THUMBS_ROOT = Path(os.getenv("MEMES_THUMBS_ROOT", str(BASE_DIR / "_catalog" / "thumbs"))).resolve()
 MEMES_UPLOADS_ROOT = Path(os.getenv("MEMES_UPLOADS_ROOT", str(BASE_DIR / "_uploads"))).resolve()
+MEMES_TRASH_ROOT = Path(os.getenv("MEMES_TRASH_ROOT", str(BASE_DIR / "_trash"))).resolve()
 MEMES_LEGACY_DIR = Path(os.getenv("MEMES_LEGACY_DIR", str(BASE_DIR / "_catalog"))).resolve()
 
-# Лимиты загрузок и фоновых задач
+# Лимиты загрузок, JSON API и фоновых задач
+MAX_JSON_BODY_BYTES = env_int("MAX_JSON_BODY_BYTES", 256 * 1024)
 MAX_UPLOAD_SIZE_MB = env_int("MAX_UPLOAD_SIZE_MB", 50)
 MAX_UPLOAD_SIZE_BYTES = MAX_UPLOAD_SIZE_MB * 1024 * 1024
 MAX_UPLOAD_DURATION_SEC = env_int("MAX_UPLOAD_DURATION_SEC", 120)
@@ -197,3 +218,24 @@ NGINX_UPLOADS_ACCEL_PREFIX = os.getenv("NGINX_UPLOADS_ACCEL_PREFIX", "").rstrip(
 
 DEFAULT_PAGE_SIZE = env_int("DEFAULT_PAGE_SIZE", 60)
 MAX_PAGE_SIZE = env_int("MAX_PAGE_SIZE", 200)
+
+LOGGING = {
+    "version": 1,
+    "disable_existing_loggers": False,
+    "formatters": {
+        "simple": {
+            "format": "[{asctime}] {levelname} {name}: {message}",
+            "style": "{",
+        },
+    },
+    "handlers": {
+        "console": {
+            "class": "logging.StreamHandler",
+            "formatter": "simple",
+        },
+    },
+    "root": {
+        "handlers": ["console"],
+        "level": os.getenv("LOG_LEVEL", "INFO"),
+    },
+}

@@ -6,6 +6,7 @@ from django.conf import settings
 from django.urls import reverse
 
 from .models import BackgroundTask, Collection, Meme, MemeTag, Tag, TagGroup, slugify_ru
+from .services.media import sanitize_http_url
 
 
 def serialize_tag_group(group: TagGroup, *, tags_count: int | None = None) -> dict:
@@ -133,7 +134,7 @@ def serialize_meme(meme: Meme, *, for_admin: bool = False, include_owner_details
 
     if for_admin:
         # Админские поля: ссылка-источник, технические пути, данные модерации
-        data["source"] = meme.source_url or ""
+        data["source"] = sanitize_http_url(meme.source_url or "")
         data["rel_path"] = meme.rel_path
         data["is_in_uploads"] = meme.is_in_uploads
         data["audio_name"] = os.path.basename(meme.audio_rel_path) if meme.audio_rel_path else ""

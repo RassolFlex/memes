@@ -24,11 +24,13 @@ from catalog.services.media import (
 )
 
 
-def scan_catalog(task: BackgroundTask | None = None, log=None, run_whisper: bool = True) -> dict:
+def scan_catalog(task: BackgroundTask | None = None, log=None, run_whisper: bool = True,
+                 force_wipe: bool = False) -> dict:
     """
     Сканирует MEMES_MEDIA_ROOT (media/YYYY/MM/...) и синхронизирует мемы с БД:
     - новые и изменившиеся файлы (по size/mtime) прогоняются через ffmpeg + thumb + dHash
     - переименованные/перенесенные файлы сохраняют свои теги, текст речи, дату и source_url
+    - защищает БД от случайного массового удаления при недоступном/пустом каталоге media/
     - удаленные с диска файлы убираются из БД (не трогая pending/rejected загрузки в _uploads!)
     - для файлов без transcript_checked запускается Whisper (если установлен)
     """
@@ -71,16 +73,41 @@ def scan_catalog(task: BackgroundTask | None = None, log=None, run_whisper: bool
         for m in Meme.objects.filter(is_in_uploads=False)
     }
 
+    # Предохранитель от случайного обнуления базы при отвалившемся диске/пустом worktree
+    existing_count = len(existing_by_rel)
+    if not force_wipe and existing_count >= 10:
+        missing_count = sum(1 for rel in existing_by_rel if rel not in present_rels)
+        if len(present_rels) == 0:
+            raise RuntimeError(
+                f"Сканирование остановлено: в {media_root} не найдено ни одного медиафайла, "
+                f"хотя в БД числится {existing_count} мемов. Проверь путь MEMES_MEDIA_ROOT "
+                f"или запусти scan_memes --force, если очистка намеренная."
+            )
+        if existing_count >= 20 and missing_count > existing_count * 0.5 and len(present_rels) < existing_count * 0.5:
+            raise RuntimeError(
+                f"Сканирование остановлено: пропало {missing_count} из {existing_count} файлов (>50%). "
+                f"Проверь доступность диска {media_root} или запусти scan_memes --force."
+            )
+
     # Определяем, какие файлы нужно просканировать через ffmpeg
     stats: dict[str, os.stat_result] = {}
+    valid_primary: list[tuple[str, str, str, str]] = []
     todo: list[tuple[str, str, str]] = []
-    for rel, ext, kind, _ in primary_files:
+    for item in primary_files:
+        rel, ext, kind, audio_rel = item
         full = media_root / rel
-        st = full.stat()
+        try:
+            st = full.stat()
+        except OSError as exc:
+            _log(f"  пропуск (нет доступа): {rel} ({exc})")
+            continue
         stats[rel] = st
+        valid_primary.append(item)
         cur = existing_by_rel.get(rel)
         if not cur or cur.size != st.st_size or cur.mtime != int(st.st_mtime):
             todo.append((rel, ext, kind))
+    primary_files = valid_primary
+    present_rels = {rel for rel, _, _, _ in primary_files}
 
     probed: dict[str, dict] = {}
 
@@ -88,14 +115,20 @@ def scan_catalog(task: BackgroundTask | None = None, log=None, run_whisper: bool
         rel, ext, kind = item
         full = media_root / rel
         st = stats[rel]
-        info = probe(full)
+        try:
+            info = probe(full)
+        except Exception as exc:
+            return rel, {"size": st.st_size, "mtime": int(st.st_mtime), "_error": str(exc)}
         info["size"] = st.st_size
         info["mtime"] = int(st.st_mtime)
         if kind == Meme.Kind.VIDEO:
             th = thumb_filename_for(rel, st.st_size)
-            if make_thumb(full, info.get("dur"), thumbs_root / th):
-                info["thumb"] = th
-                info["dhash"] = thumb_dhash(th)
+            try:
+                if make_thumb(full, info.get("dur"), thumbs_root / th):
+                    info["thumb"] = th
+                    info["dhash"] = thumb_dhash(th)
+            except Exception as exc:
+                info["_thumb_error"] = str(exc)
         return rel, info
 
     if todo:
@@ -103,6 +136,10 @@ def scan_catalog(task: BackgroundTask | None = None, log=None, run_whisper: bool
         _prog("Превью и метаданные", 0, len(todo), "")
         with ThreadPoolExecutor(max_workers=4) as ex:
             for idx, (rel, info) in enumerate(ex.map(_work, todo), 1):
+                if info.get("_error"):
+                    _log(f"  ошибка анализа {rel}: {info.pop('_error')}")
+                if info.get("_thumb_error"):
+                    _log(f"  ошибка превью {rel}: {info.pop('_thumb_error')}")
                 probed[rel] = info
                 _prog("Превью и метаданные", idx, len(todo), os.path.basename(rel))
                 if idx % 20 == 0 or idx == len(todo):
@@ -122,14 +159,22 @@ def scan_catalog(task: BackgroundTask | None = None, log=None, run_whisper: bool
         matched_new: set[str] = set()
         for rel in new_rels:
             st = stats[rel]
+            _, kind, _ = rel_to_item[rel]
             base = os.path.basename(rel)
             match_rel = None
-            for orel in list(orphans.keys()):
-                if os.path.basename(orel) == base:
+            # 1) Точное совпадение имени + размера + типа
+            for orel, om in orphans.items():
+                if om.kind == kind and os.path.basename(orel) == base and om.size == st.st_size:
                     match_rel = orel
                     break
+            # 2) Уникальное совпадение по имени и типу
             if not match_rel:
-                same_size = [orel for orel, om in orphans.items() if om.size == st.st_size and st.st_size > 0]
+                same_base = [orel for orel, om in orphans.items() if om.kind == kind and os.path.basename(orel) == base]
+                if len(same_base) == 1:
+                    match_rel = same_base[0]
+            # 3) Уникальное совпадение по размеру и типу (переименованный файл)
+            if not match_rel and st.st_size > 0:
+                same_size = [orel for orel, om in orphans.items() if om.kind == kind and om.size == st.st_size]
                 if len(same_size) == 1:
                     match_rel = same_size[0]
             if match_rel:
@@ -262,7 +307,7 @@ def scan_catalog(task: BackgroundTask | None = None, log=None, run_whisper: bool
                     text = transcribe(full, timeout=settings.TASK_TIMEOUT_TRANSCRIBE_SEC)
                 except Exception as exc:
                     _log(f"  не вышло: {meme.rel_path} ({exc})")
-                    text = None
+                    continue
                 if text is None:
                     _log("  faster-whisper не установлен, пропускаю распознавание речи")
                     break

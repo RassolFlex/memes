@@ -1,5 +1,6 @@
 """Публичное read-only GET API v1 для людей, внешних скриптов и AI/LLM (/api/v1/...)."""
 from functools import wraps
+import math
 from urllib.parse import quote
 
 from django.core.paginator import Paginator
@@ -48,7 +49,7 @@ def public_readonly_api(view_func):
     return _wrapped
 
 
-def _parse_csv_params(request, *names: str) -> list[str]:
+def _parse_csv_params(request, *names: str, max_items: int = 20) -> list[str]:
     values: list[str] = []
     for name in names:
         for raw in request.GET.getlist(name):
@@ -56,6 +57,8 @@ def _parse_csv_params(request, *names: str) -> list[str]:
                 clean = part.strip().lower()
                 if clean and clean not in values:
                     values.append(clean)
+                    if len(values) >= max_items:
+                        return values
     return values
 
 
@@ -63,9 +66,12 @@ def _parse_float(raw: str | None) -> float | None:
     if raw is None or not raw.strip():
         return None
     try:
-        return float(raw.strip().replace(",", "."))
+        val = float(raw.strip().replace(",", "."))
     except ValueError:
         return None
+    if not math.isfinite(val) or val < 0:
+        return None
+    return val
 
 
 def _filter_approved_memes(request):

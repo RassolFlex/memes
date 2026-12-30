@@ -36,6 +36,7 @@ from catalog.serializers import serialize_meme, serialize_tag, serialize_tag_gro
 from catalog.services.downloader import validate_download_payload
 from catalog.services.dupes import find_duplicates
 from catalog.services.media import (
+    ALLOWED_MEDIA_EXT,
     cleanup_orphan_thumb,
     compute_auto_tags,
     delete_files_safe,
@@ -43,17 +44,33 @@ from catalog.services.media import (
     meme_abs_path,
     safe_join,
     sanitize_filename,
+    sanitize_http_url,
     thumb_abs_path,
+    validate_hex_color,
 )
 from catalog.services.uploads import approve_meme, create_user_upload, reject_meme
 from catalog.services.worker import enqueue_task, ensure_local_worker_started
 
 
+def _safe_json_for_script(obj) -> str:
+    return (
+        json.dumps(obj, ensure_ascii=False)
+        .replace("<", "\\u003c")
+        .replace(">", "\\u003e")
+        .replace("&", "\\u0026")
+    )
+
+
 def _parse_json(request) -> dict:
+    raw = request.body or b""
+    max_bytes = int(getattr(settings, "MAX_JSON_BODY_BYTES", 256 * 1024))
+    if len(raw) > max_bytes:
+        return {}
     try:
-        return json.loads(request.body.decode("utf-8") or "{}")
+        parsed = json.loads(raw.decode("utf-8") or "{}")
     except (ValueError, UnicodeDecodeError):
         return {}
+    return parsed if isinstance(parsed, dict) else {}
 
 
 def _is_admin(user) -> bool:
@@ -161,18 +178,18 @@ def _fmt_filesize(size: int | None) -> str:
 
 
 def _apply_search(qs, raw_query: str):
-    q = normalize_search_text(raw_query)
+    q = normalize_search_text((raw_query or "")[:200])
     if not q:
         return qs, False
-    words = [w for w in q.split(" ") if w]
+    words = [w for w in q.split(" ") if w][:12]
     cond = Q()
     for w in words:
         cond &= Q(search_text__icontains=w)
     filtered = qs.filter(cond)
-    if not filtered.exists() and re.search(r"[a-z]", q):
-        fixed = normalize_search_text(fix_keyboard_layout(raw_query))
-        fixed_words = [w for w in fixed.split(" ") if w]
-        if fixed_words:
+    if not filtered.exists() and re.search(r"[a-zа-яё]", q):
+        fixed = normalize_search_text(fix_keyboard_layout((raw_query or "")[:200]))
+        fixed_words = [w for w in fixed.split(" ") if w][:12]
+        if fixed_words and fixed != q:
             f_cond = Q()
             for w in fixed_words:
                 f_cond &= Q(search_text__icontains=w)
@@ -329,7 +346,7 @@ def index_view(request):
         "can_reveal_in_explorer": bool(settings.LOCAL_MODE and settings.LAUNCHED_VIA_BAT),
         "max_upload_size_mb": settings.MAX_UPLOAD_SIZE_MB,
         "max_upload_duration_sec": settings.MAX_UPLOAD_DURATION_SEC,
-        "initial_user_json": json.dumps(serialize_user(request.user), ensure_ascii=False),
+        "initial_user_json": _safe_json_for_script(serialize_user(request.user)),
     })
 
 
@@ -509,7 +526,7 @@ def meme_detail_view(request, meme_id: int, slug: str):
         "is_admin": is_admin,
     }
     if is_admin:
-        context["admin_source_url"] = meme.source_url or ""
+        context["admin_source_url"] = sanitize_http_url(meme.source_url or "")
         context["admin_change_url"] = reverse("admin:catalog_meme_change", args=[meme.id])
 
     return render(request, "catalog/meme_detail.html", context)
@@ -521,13 +538,13 @@ def meme_detail_view(request, meme_id: int, slug: str):
 def catalog_list_view(request):
     is_admin = _is_admin(request.user)
 
-    raw_q = (request.GET.get("q") or "").strip()
+    raw_q = (request.GET.get("q") or "").strip()[:200]
     dur = (request.GET.get("dur") or "").strip()
     orient = (request.GET.get("orient") or "").strip()
-    group = (request.GET.get("group") or "").strip()
+    group = (request.GET.get("group") or "").strip()[:120]
     sort_key = (request.GET.get("sort") or "new").strip()
-    include_tags = [t.strip().lower() for t in (request.GET.get("include") or "").split(",") if t.strip()]
-    exclude_tags = [t.strip().lower() for t in (request.GET.get("exclude") or "").split(",") if t.strip()]
+    include_tags = [t.strip().lower() for t in (request.GET.get("include") or "").split(",") if t.strip()][:20]
+    exclude_tags = [t.strip().lower() for t in (request.GET.get("exclude") or "").split(",") if t.strip()][:20]
 
     try:
         page_num = max(1, int(request.GET.get("page") or 1))
@@ -598,12 +615,12 @@ def catalog_list_view(request):
 @require_GET
 def catalog_random_view(request):
     is_admin = _is_admin(request.user)
-    raw_q = (request.GET.get("q") or "").strip()
+    raw_q = (request.GET.get("q") or "").strip()[:200]
     dur = (request.GET.get("dur") or "").strip()
     orient = (request.GET.get("orient") or "").strip()
-    group = (request.GET.get("group") or "").strip()
-    include_tags = [t.strip().lower() for t in (request.GET.get("include") or "").split(",") if t.strip()]
-    exclude_tags = [t.strip().lower() for t in (request.GET.get("exclude") or "").split(",") if t.strip()]
+    group = (request.GET.get("group") or "").strip()[:120]
+    include_tags = [t.strip().lower() for t in (request.GET.get("include") or "").split(",") if t.strip()][:20]
+    exclude_tags = [t.strip().lower() for t in (request.GET.get("exclude") or "").split(",") if t.strip()][:20]
 
     qs = _apply_filters(
         Meme.objects.filter(status=Meme.Status.APPROVED),
@@ -714,29 +731,42 @@ def _serve_file_with_range(request, path: Path, *, download_name: str = "", acce
         resp = HttpResponse(status=200)
         resp["X-Accel-Redirect"] = accel_url
         resp["Content-Type"] = content_type
+        resp["X-Content-Type-Options"] = "nosniff"
         if download_name:
             resp["Content-Disposition"] = f"attachment; filename*=UTF-8''{quote(download_name)}"
         return resp
 
     size = path.stat().st_size
-    range_header = request.headers.get("Range") or request.META.get("HTTP_RANGE", "")
+    range_header = (request.headers.get("Range") or request.META.get("HTTP_RANGE", "")).strip()
 
     if not range_header or download_name:
         resp = FileResponse(open(path, "rb"), content_type=content_type)
         resp["Content-Length"] = str(size)
         resp["Accept-Ranges"] = "bytes"
+        resp["X-Content-Type-Options"] = "nosniff"
         if download_name:
             resp["Content-Disposition"] = f"attachment; filename*=UTF-8''{quote(download_name)}"
         else:
             resp["Cache-Control"] = "private, max-age=300"
         return resp
 
-    m = re.match(r"bytes=(\d*)-(\d*)", range_header)
-    if not m:
-        return HttpResponse(status=416)
+    if size <= 0:
+        resp = HttpResponse(status=416)
+        resp["Content-Range"] = "bytes */0"
+        return resp
+
+    m = re.fullmatch(r"bytes=(\d*)-(\d*)", range_header)
+    if not m or (not m.group(1) and not m.group(2)):
+        resp = HttpResponse(status=416)
+        resp["Content-Range"] = f"bytes */{size}"
+        return resp
     start_s, end_s = m.group(1), m.group(2)
     if not start_s and end_s:
         suffix = int(end_s)
+        if suffix <= 0:
+            resp = HttpResponse(status=416)
+            resp["Content-Range"] = f"bytes */{size}"
+            return resp
         start = max(0, size - suffix)
         end = size - 1
     else:
@@ -757,6 +787,7 @@ def _serve_file_with_range(request, path: Path, *, download_name: str = "", acce
     resp["Accept-Ranges"] = "bytes"
     resp["Content-Range"] = f"bytes {start}-{end}/{size}"
     resp["Content-Length"] = str(length)
+    resp["X-Content-Type-Options"] = "nosniff"
     resp["Cache-Control"] = "private, max-age=300"
     return resp
 
@@ -810,9 +841,11 @@ def thumb_view(request, meme_id: int):
         resp = HttpResponse(status=200)
         resp["X-Accel-Redirect"] = f"{settings.NGINX_THUMBS_ACCEL_PREFIX}/{quote(meme.thumb)}"
         resp["Content-Type"] = "image/jpeg"
+        resp["X-Content-Type-Options"] = "nosniff"
         resp["Cache-Control"] = "public, max-age=86400" if meme.status == Meme.Status.APPROVED else "private, max-age=60"
         return resp
     resp = FileResponse(open(full, "rb"), content_type="image/jpeg")
+    resp["X-Content-Type-Options"] = "nosniff"
     resp["Cache-Control"] = "public, max-age=86400" if meme.status == Meme.Status.APPROVED else "private, max-age=60"
     return resp
 
@@ -894,7 +927,9 @@ def admin_update_tags_view(request, meme_id: int):
     raw_tags = body.get("tags")
     if not isinstance(raw_tags, list):
         return JsonResponse({"error": "Поле tags должно быть списком"}, status=400)
-    clean_tags = sorted({str(t).strip().lower() for t in raw_tags if str(t).strip()})
+    if len(raw_tags) > 50:
+        return JsonResponse({"error": "Слишком много тегов (максимум 50)"}, status=400)
+    clean_tags = sorted({str(t).strip().lower()[:80] for t in raw_tags if str(t).strip()})
 
     new_group = None
     raw_gid = body.get("new_tag_group_id")
@@ -915,6 +950,8 @@ def admin_update_text_view(request, meme_id: int):
     meme = get_object_or_404(Meme, pk=meme_id)
     body = _parse_json(request)
     text = (body.get("text") or "").strip()
+    if len(text) > 20000:
+        return JsonResponse({"error": "Текст слишком длинный (максимум 20000 символов)"}, status=400)
     meme.transcript = text
     meme.transcript_checked = True
     meme.save(update_fields=["transcript", "transcript_checked", "updated_at"])
@@ -1014,7 +1051,10 @@ def admin_tag_groups_view(request):
 
     slug = (body.get("slug") or "").strip()
     description = (body.get("description") or "").strip()[:255]
-    color = (body.get("color") or "").strip()[:16]
+    try:
+        color = validate_hex_color(body.get("color") or "")
+    except ValueError as exc:
+        return JsonResponse({"error": str(exc)}, status=400)
     try:
         sort_order = int(body.get("sort_order") or 0)
     except (TypeError, ValueError):
@@ -1053,7 +1093,10 @@ def admin_tag_group_update_view(request, group_id: int):
     if "description" in body:
         grp.description = (body.get("description") or "").strip()[:255]
     if "color" in body:
-        grp.color = (body.get("color") or "").strip()[:16]
+        try:
+            grp.color = validate_hex_color(body.get("color") or "")
+        except ValueError as exc:
+            return JsonResponse({"error": str(exc)}, status=400)
     if "sort_order" in body:
         try:
             grp.sort_order = int(body.get("sort_order") or 0)
@@ -1235,12 +1278,15 @@ def admin_dupes_view(request):
 @admin_required
 def admin_dupes_ignore_view(request):
     body = _parse_json(request)
-    a_id = body.get("a_id")
-    b_id = body.get("b_id")
-    if not a_id or not b_id or int(a_id) == int(b_id):
+    try:
+        a_id = int(body.get("a_id"))
+        b_id = int(body.get("b_id"))
+    except (TypeError, ValueError):
+        return JsonResponse({"error": "Некорректная пара дубликатов"}, status=400)
+    if a_id <= 0 or b_id <= 0 or a_id == b_id:
         return JsonResponse({"error": "Некорректная пара дубликатов"}, status=400)
     try:
-        IgnoredDupePair.add_pair(int(a_id), int(b_id), user=request.user)
+        IgnoredDupePair.add_pair(a_id, b_id, user=request.user)
     except Exception as exc:
         return JsonResponse({"error": str(exc)}, status=400)
     return JsonResponse({"ok": True, "ignored_count": IgnoredDupePair.objects.count()})
@@ -1317,7 +1363,10 @@ def local_reveal_view(request, meme_id: int):
     if not settings.LAUNCHED_VIA_BAT:
         return JsonResponse({"error": "Доступно только при локальном запуске через батник"}, status=403)
     meme = get_object_or_404(Meme, pk=meme_id)
-    full = meme_abs_path(meme)
+    try:
+        full = meme_abs_path(meme)
+    except ValueError:
+        return JsonResponse({"error": "Некорректный путь"}, status=400)
     if not full.is_file():
         return JsonResponse({"error": "Файл не найден на диске"}, status=404)
     if os.name == "nt":
@@ -1328,10 +1377,17 @@ def local_reveal_view(request, meme_id: int):
 @require_POST
 @local_admin_required
 def local_open_view(request, meme_id: int):
+    if not settings.LAUNCHED_VIA_BAT:
+        return JsonResponse({"error": "Доступно только при локальном запуске через батник"}, status=403)
     meme = get_object_or_404(Meme, pk=meme_id)
-    full = meme_abs_path(meme)
+    try:
+        full = meme_abs_path(meme)
+    except ValueError:
+        return JsonResponse({"error": "Некорректный путь"}, status=400)
     if not full.is_file():
         return JsonResponse({"error": "Файл не найден на диске"}, status=404)
+    if full.suffix.lower() not in ALLOWED_MEDIA_EXT:
+        return JsonResponse({"error": "Открытие не-медиа файлов запрещено"}, status=403)
     if os.name == "nt":
         os.startfile(str(full))
     return JsonResponse({"ok": True})

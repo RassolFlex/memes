@@ -83,10 +83,18 @@ def normalize_search_text(value: str) -> str:
 
 
 def fix_keyboard_layout(value: str) -> str:
+    """Конвертирует раскладку клавиатуры: EN -> RU или RU -> EN в зависимости от преобладающих букв."""
+    raw = (value or "").lower()
+    has_en = bool(re.search(r"[a-z]", raw))
+    has_ru = bool(re.search(r"[а-яё]", raw))
+    if has_ru and not has_en:
+        src, dst = _RU_LAYOUT, _EN_LAYOUT
+    else:
+        src, dst = _EN_LAYOUT, _RU_LAYOUT
     out = []
-    for ch in (value or "").lower():
-        idx = _EN_LAYOUT.find(ch)
-        out.append(_RU_LAYOUT[idx] if idx >= 0 else ch)
+    for ch in raw:
+        idx = src.find(ch)
+        out.append(dst[idx] if idx >= 0 else ch)
     return "".join(out)
 
 
@@ -127,7 +135,10 @@ class TagGroup(models.Model):
 
     def save(self, *args, **kwargs):
         self.name = (self.name or "").strip()
-        self.color = (self.color or "").strip()
+        color = (self.color or "").strip()
+        if color and not re.fullmatch(r"#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6})", color):
+            color = ""
+        self.color = color
         if not self.slug:
             base = slugify_ru(self.name, fallback="group", max_length=110)
             slug = base

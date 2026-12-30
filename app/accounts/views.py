@@ -4,13 +4,43 @@ import re
 from django.conf import settings
 from django.contrib.auth import authenticate, get_user_model, login, logout
 from django.contrib.auth.password_validation import validate_password
+from django.core.cache import cache
 from django.core.exceptions import ValidationError
+from django.core.validators import validate_email
 from django.http import JsonResponse
 from django.middleware.csrf import get_token
 from django.views.decorators.http import require_GET, require_POST
 
 User = get_user_model()
 USERNAME_RE = re.compile(r"^[a-zA-Z0-9_.-]{3,32}$")
+
+
+class _JsonBodyTooLarge(ValueError):
+    pass
+
+
+def _client_ip(request) -> str:
+    if getattr(settings, "TRUST_PROXY_HEADERS", False):
+        xff = (request.META.get("HTTP_X_FORWARDED_FOR") or "").split(",")[0].strip()
+        if xff:
+            return xff
+    return (request.META.get("REMOTE_ADDR") or "unknown").strip()
+
+
+def _is_rate_limited(request, scope: str, *, limit: int | None = None, window_sec: int = 60) -> bool:
+    if not getattr(settings, "ENABLE_RATE_LIMIT", False):
+        return False
+    max_req = int(limit or getattr(settings, "AUTH_RATE_LIMIT_PER_MIN", 20))
+    key = f"rl:{scope}:{_client_ip(request)}"
+    try:
+        added = cache.add(key, 1, timeout=window_sec)
+        if added:
+            return False
+        count = cache.incr(key)
+    except ValueError:
+        cache.set(key, 1, timeout=window_sec)
+        return False
+    return count > max_req
 
 
 def serialize_user(user) -> dict:
@@ -34,10 +64,15 @@ def serialize_user(user) -> dict:
 
 
 def _parse_json(request) -> dict:
+    raw = request.body or b""
+    max_bytes = int(getattr(settings, "MAX_JSON_BODY_BYTES", 256 * 1024))
+    if len(raw) > max_bytes:
+        raise _JsonBodyTooLarge("Слишком большой размер JSON-запроса")
     try:
-        return json.loads(request.body.decode("utf-8") or "{}")
+        parsed = json.loads(raw.decode("utf-8") or "{}")
     except (ValueError, UnicodeDecodeError):
         return {}
+    return parsed if isinstance(parsed, dict) else {}
 
 
 @require_GET
@@ -61,7 +96,12 @@ def me_view(request):
 
 @require_POST
 def login_view(request):
-    body = _parse_json(request)
+    if _is_rate_limited(request, "auth_login"):
+        return JsonResponse({"error": "Слишком много попыток входа. Попробуй через минуту."}, status=429)
+    try:
+        body = _parse_json(request)
+    except _JsonBodyTooLarge as exc:
+        return JsonResponse({"error": str(exc)}, status=413)
     username = (body.get("username") or "").strip()
     password = body.get("password") or ""
     if not username or not password:
@@ -78,7 +118,12 @@ def login_view(request):
 
 @require_POST
 def register_view(request):
-    body = _parse_json(request)
+    if _is_rate_limited(request, "auth_register", limit=max(5, int(getattr(settings, "AUTH_RATE_LIMIT_PER_MIN", 20)) // 2)):
+        return JsonResponse({"error": "Слишком много попыток регистрации. Попробуй через минуту."}, status=429)
+    try:
+        body = _parse_json(request)
+    except _JsonBodyTooLarge as exc:
+        return JsonResponse({"error": str(exc)}, status=413)
     username = (body.get("username") or "").strip()
     password = body.get("password") or ""
     email = (body.get("email") or "").strip()
@@ -88,6 +133,13 @@ def register_view(request):
             {"error": "Логин должен содержать 3-32 символа: латиница, цифры, _, ., -"},
             status=400,
         )
+    if email:
+        if len(email) > 254:
+            return JsonResponse({"error": "Email слишком длинный"}, status=400)
+        try:
+            validate_email(email)
+        except ValidationError:
+            return JsonResponse({"error": "Некорректный формат email"}, status=400)
     if User.objects.filter(username__iexact=username).exists():
         return JsonResponse({"error": "Пользователь с таким логином уже существует"}, status=400)
     if email and User.objects.filter(email__iexact=email).exists():

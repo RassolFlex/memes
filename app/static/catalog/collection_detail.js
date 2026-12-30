@@ -40,6 +40,7 @@ const state = {
 };
 
 const fmtDur = d => { if (d == null) return ""; d = Math.round(d); return Math.floor(d / 60) + ":" + String(d % 60).padStart(2, "0"); };
+const isSafeHttpUrl = u => /^https?:\/\//i.test(String(u || "").trim());
 const fmtMb = b => b ? (b / 1048576).toFixed(1) + " МБ" : "";
 const fmtRating = v => Number(v || 0).toFixed(1).replace(".", ",");
 
@@ -311,7 +312,7 @@ function openModal(idx) {
   modalStarHover = 0;
   renderModalRating(it);
 
-  const hasSource = admin && !!it.source;
+  const hasSource = admin && isSafeHttpUrl(it.source);
   $("#msourceBox").hidden = !hasSource;
   if (hasSource) {
     $("#msource").href = it.source;
@@ -633,7 +634,7 @@ document.addEventListener("keydown", e => {
     if (typing) document.activeElement.blur();
     return;
   }
-  if (typing || $("#rateConfirmModal").classList.contains("open")) return;
+  if (typing || $("#rateConfirmModal").classList.contains("open") || e.ctrlKey || e.metaKey || e.altKey) return;
 
   if ($("#modal").classList.contains("open")) {
     if (e.key === "ArrowRight" && currentIndex >= 0 && currentIndex < ITEMS.length - 1) openModal(currentIndex + 1);

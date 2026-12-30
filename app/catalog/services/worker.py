@@ -1,8 +1,10 @@
 """Очередь фоновых задач в БД и воркер (для ffmpeg, Whisper, yt-dlp, обработки загрузок)."""
 import logging
+import shutil
 import threading
 import time
 from datetime import timedelta
+from pathlib import Path
 
 from django.conf import settings
 from django.db import close_old_connections, connection, transaction
@@ -42,8 +44,27 @@ def enqueue_task(task_type: str, payload: dict | None = None, user=None,
     return task
 
 
+def cleanup_stale_download_dirs(max_age_sec: int = 7200) -> int:
+    """Удаляет брошенные временные папки _dl_* в MEMES_UPLOADS_ROOT после аварийных остановок."""
+    uploads_root = Path(settings.MEMES_UPLOADS_ROOT).resolve()
+    if not uploads_root.is_dir():
+        return 0
+    cutoff = time.time() - max_age_sec
+    removed = 0
+    for child in uploads_root.iterdir():
+        if not child.is_dir() or not child.name.startswith("_dl_"):
+            continue
+        try:
+            if child.stat().st_mtime < cutoff:
+                shutil.rmtree(child, ignore_errors=True)
+                removed += 1
+        except OSError:
+            pass
+    return removed
+
+
 def recover_stale_tasks() -> int:
-    """Помечает зависшие задачи (превысившие таймаут) как failed."""
+    """Помечает зависшие задачи (превысившие таймаут) как failed и чистит брошенные _dl_* папки."""
     now = timezone.now()
     recovered = 0
     for task in BackgroundTask.objects.filter(status=BackgroundTask.Status.RUNNING):
@@ -56,6 +77,7 @@ def recover_stale_tasks() -> int:
             task.finished_at = now
             task.save(update_fields=["status", "phase", "error", "finished_at"])
             recovered += 1
+    cleanup_stale_download_dirs()
     return recovered
 
 

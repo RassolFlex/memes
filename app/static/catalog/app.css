@@ -184,6 +184,8 @@ aside h3 a:hover { color: var(--accent); }
 .dpair-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
 .ditem { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; overflow: hidden; display: flex; flex-direction: column; }
 .ditem .thumb { aspect-ratio: 16/9; cursor: pointer; }
+.dvid-close { position: absolute; top: 6px; right: 6px; z-index: 4; width: 26px; height: 26px; border-radius: 50%; border: 0; background: rgba(0,0,0,.72); color: #fff; font-size: 14px; line-height: 1; display: grid; place-items: center; }
+.dvid-close:hover { background: var(--danger); }
 .ditem-meta { padding: 8px 10px; display: flex; flex-direction: column; gap: 4px; flex: 1; }
 .ditem-title { font-weight: 600; font-size: 13px; word-break: break-word; }
 .ditem-sub { font-size: 12px; color: var(--muted); }

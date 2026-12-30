@@ -1,4 +1,5 @@
 """Скачивание мема по URL через yt-dlp с отрезком, лимитами, SSRF-защитой и живым логом."""
+import math
 import os
 import re
 import shutil
@@ -49,8 +50,8 @@ def parse_timecode(s: str | None) -> float | None:
         sec = nums[0] * 3600 + nums[1] * 60 + nums[2]
     else:
         raise ValueError(f"Неверный таймкод: {s}")
-    if sec < 0:
-        raise ValueError(f"Отрицательный таймкод: {s}")
+    if not math.isfinite(sec) or sec < 0:
+        raise ValueError(f"Некорректный таймкод: {s}")
     return sec
 
 
@@ -108,6 +109,8 @@ def run_download_task(task: BackgroundTask) -> dict:
             "--newline",
             "--progress",
             "--windows-filenames",
+            "--proto", "https,http",
+            "--match-filter", "!is_live & !is_upcoming",
             "--max-filesize", f"{settings.MAX_DOWNLOAD_FILESIZE_MB}M",
             "-o", str(tmp_dir / "%(title).100s.%(ext)s"),
         ]
@@ -128,9 +131,9 @@ def run_download_task(task: BackgroundTask) -> dict:
             s_str = f"{t_start:.2f}" if t_start is not None else "0"
             e_str = f"{t_end:.2f}" if t_end is not None else "inf"
             cmd += ["--download-sections", f"*{s_str}-{e_str}", "--force-keyframes-at-cuts"]
-        cmd.append(url)
+        cmd += ["--", url]
 
-        task.append_log(f"[init] yt-dlp: {' '.join(ytdlp)}")
+        task.append_log("[init] yt-dlp: готов")
         task.append_log(f"[init] каталог: {monthly_rel_dir(today)} | режим: {'только звук (mp3)' if audio_only else 'видео (mp4)'}")
         if t_start is not None or t_end is not None:
             end_lbl = f"{t_end:.2f}s" if t_end is not None else "конец"

@@ -168,18 +168,18 @@ def validate_collection_rules(raw_rules) -> dict:
 
 
 def _apply_rules_search(qs, raw_query: str):
-    q = normalize_search_text(raw_query)
+    q = normalize_search_text((raw_query or "")[:200])
     if not q:
         return qs
-    words = [w for w in q.split(" ") if w]
+    words = [w for w in q.split(" ") if w][:12]
     cond = Q()
     for w in words:
         cond &= Q(search_text__icontains=w)
     filtered = qs.filter(cond)
-    if not filtered.exists() and re.search(r"[a-z]", q):
-        fixed = normalize_search_text(fix_keyboard_layout(raw_query))
-        fixed_words = [w for w in fixed.split(" ") if w]
-        if fixed_words:
+    if not filtered.exists() and re.search(r"[a-zа-яё]", q):
+        fixed = normalize_search_text(fix_keyboard_layout((raw_query or "")[:200]))
+        fixed_words = [w for w in fixed.split(" ") if w][:12]
+        if fixed_words and fixed != q:
             f_cond = Q()
             for w in fixed_words:
                 f_cond &= Q(search_text__icontains=w)

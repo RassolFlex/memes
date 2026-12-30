@@ -15,6 +15,8 @@ AUTO_START_WORKER = False
 ENABLE_WHISPER_ON_UPLOAD = False
 SESSION_COOKIE_SECURE = False
 CSRF_COOKIE_SECURE = False
+TRUST_PROXY_HEADERS = False
+ENABLE_RATE_LIMIT = False
 
 DATABASES = {
     "default": {
@@ -28,3 +30,7 @@ PASSWORD_HASHERS = [
 ]
 
 MIDDLEWARE = [m for m in MIDDLEWARE if "whitenoise" not in m.lower()]
+
+LOGGING["loggers"] = {
+    "django.request": {"handlers": ["console"], "level": "ERROR", "propagate": False},
+}

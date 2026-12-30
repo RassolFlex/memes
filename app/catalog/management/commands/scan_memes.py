@@ -14,7 +14,16 @@ class Command(BaseCommand):
             action="store_true",
             help="Пропустить распознавание речи Whisper",
         )
+        parser.add_argument(
+            "--force",
+            action="store_true",
+            help="Разрешить массовое удаление записей при пустом/изменившемся каталоге media/",
+        )
 
     def handle(self, *args, **options):
         ensure_local_postgres_running()
-        scan_catalog(log=self.stdout.write, run_whisper=not options["no_whisper"])
+        scan_catalog(
+            log=self.stdout.write,
+            run_whisper=not options["no_whisper"],
+            force_wipe=options["force"],
+        )

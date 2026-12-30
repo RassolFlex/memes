@@ -84,6 +84,7 @@ const ORIENTS = [
 
 // ---------- Утилиты ----------
 const fmtDur = d => { if (d == null) return ""; d = Math.round(d); return Math.floor(d / 60) + ":" + String(d % 60).padStart(2, "0"); };
+const isSafeHttpUrl = u => /^https?:\/\//i.test(String(u || "").trim());
 const isNew = it => it.added && (Date.now() - new Date(it.added).getTime()) < 7 * 864e5;
 const fmtMb = b => b ? (b / 1048576).toFixed(1) + " МБ" : "";
 const fmtRating = v => Number(v || 0).toFixed(1).replace(".", ",");
@@ -155,10 +156,15 @@ function updateRoleUI() {
   });
 }
 
+let YTDLP_AVAILABLE = true;
+
 async function refreshSession() {
   try {
     const me = await apiGet("/api/auth/me");
     USER = me.user;
+    if (typeof me.ytdlp_available === "boolean") {
+      YTDLP_AVAILABLE = me.ytdlp_available;
+    }
     updateRoleUI();
     if (USER.is_admin) {
       updateModBadge(me.pending_moderation_count || 0);
@@ -223,6 +229,9 @@ async function loadCatalog({ append = false, page = 1 } = {}) {
       CATALOG.total_pages = data.total_pages;
     } else {
       CATALOG = data;
+    }
+    if (currentItem) {
+      currentIndex = (CATALOG.items || []).findIndex(x => x.id === currentItem.id);
     }
     renderSide();
     renderGrid();
@@ -305,7 +314,7 @@ function renderGrid() {
             `<video class="fg" data-poster="${esc(it.media_url)}#t=0.5" preload="none" muted></video>`}
           ${isNew(it) ? '<span class="badge new">НОВОЕ</span>' : ""}
           ${(it.auto || []).includes("гринскрин") ? '<span class="badge l">GS</span>' : ""}
-          <span class="badge">${fmtDur(it.dur)}</span>
+          ${it.dur != null ? `<span class="badge">${fmtDur(it.dur)}</span>` : ""}
           <div class="prog"></div>
         </div>
         <div class="meta">
@@ -411,8 +420,8 @@ function openModalByItem(it, idx = -1) {
   modalStarHover = 0;
   renderModalRating(it);
 
-  // Источник (только админ)
-  const hasSource = admin && !!it.source;
+  // Источник (только админ, только http/https)
+  const hasSource = admin && isSafeHttpUrl(it.source);
   $("#msourceBox").hidden = !hasSource;
   if (hasSource) {
     $("#msource").href = it.source;
@@ -1446,40 +1455,37 @@ function setDlBusy(busy) {
 }
 function readTcSec(mSel, sSel) {
   const m = Number($(mSel).value.trim() || 0), s = Number($(sSel).value.trim() || 0);
-  if (isNaN(m) || isNaN(s) || m < 0 || s < 0) return 0;
+  if (!Number.isFinite(m) || !Number.isFinite(s) || m < 0 || s < 0) return 0;
   return m * 60 + s;
 }
 function writeTcSec(mSel, sSel, sec) {
-  const v = Math.max(0, Number(sec || 0));
+  const v = Math.max(0, Number.isFinite(Number(sec)) ? Number(sec) : 0);
   const m = Math.floor(v / 60), s = Math.round((v - m * 60) * 100) / 100;
   $(mSel).value = m; $(sSel).value = s;
 }
 function resetTc() { writeTcSec("#dlStartM", "#dlStartS", 0); writeTcSec("#dlEndM", "#dlEndS", 0); }
-function syncEndMin() {
-  const sSec = readTcSec("#dlStartM", "#dlStartS"), eSec = readTcSec("#dlEndM", "#dlEndS");
-  if (sSec > 0 && eSec < sSec + 1) writeTcSec("#dlEndM", "#dlEndS", sSec + 1);
-}
-function bindTcPair(mSel, sSel, isStart) {
+function bindTcPair(mSel, sSel) {
   const mEl = $(mSel), sEl = $(sSel);
   mEl.addEventListener("keydown", e => { if (e.key === ":" || e.key === "ж" || e.key === "Ж") { e.preventDefault(); sEl.focus(); sEl.select(); } });
   [mEl, sEl].forEach(el => {
     el.addEventListener("focus", () => el.select());
-    el.addEventListener("mouseup", e => { e.preventDefault(); el.select(); });
-    el.addEventListener("blur", () => { if (el.value.trim() === "" || Number(el.value) < 0) el.value = "0"; if (isStart) syncEndMin(); });
-    if (isStart) el.addEventListener("input", syncEndMin);
+    el.addEventListener("blur", () => {
+      const n = Number(el.value);
+      if (el.value.trim() === "" || !Number.isFinite(n) || n < 0) el.value = "0";
+    });
     el.addEventListener("paste", e => {
       const txt = (e.clipboardData || window.clipboardData).getData("text").trim();
       const parts = txt.split(":").map(x => x.trim());
-      if (parts.length === 2 && !isNaN(Number(parts[0])) && !isNaN(Number(parts[1]))) {
-        e.preventDefault(); mEl.value = parts[0]; sEl.value = parts[1]; if (isStart) syncEndMin();
-      } else if (parts.length === 3 && !isNaN(Number(parts[0])) && !isNaN(Number(parts[1])) && !isNaN(Number(parts[2]))) {
-        e.preventDefault(); mEl.value = Number(parts[0]) * 60 + Number(parts[1]); sEl.value = parts[2]; if (isStart) syncEndMin();
+      if (parts.length === 2 && Number.isFinite(Number(parts[0])) && Number.isFinite(Number(parts[1]))) {
+        e.preventDefault(); mEl.value = parts[0]; sEl.value = parts[1];
+      } else if (parts.length === 3 && Number.isFinite(Number(parts[0])) && Number.isFinite(Number(parts[1])) && Number.isFinite(Number(parts[2]))) {
+        e.preventDefault(); mEl.value = Number(parts[0]) * 60 + Number(parts[1]); sEl.value = parts[2];
       }
     });
   });
 }
-bindTcPair("#dlStartM", "#dlStartS", true);
-bindTcPair("#dlEndM", "#dlEndS", false);
+bindTcPair("#dlStartM", "#dlStartS");
+bindTcPair("#dlEndM", "#dlEndS");
 $("#tcReset").onclick = resetTc;
 
 function renderDlLog(logs) {
@@ -1534,7 +1540,14 @@ async function pollDlTask(taskId) {
 }
 
 $("#dlBtn").onclick = () => {
-  $("#dlErr").hidden = true;
+  if (!YTDLP_AVAILABLE) {
+    $("#dlErr").textContent = "yt-dlp не установлен на сервере - скачивание по ссылке недоступно.";
+    $("#dlErr").hidden = false;
+    $("#bStartDl").disabled = true;
+  } else {
+    $("#dlErr").hidden = true;
+    $("#bStartDl").disabled = false;
+  }
   $("#dlModal").classList.add("open");
   $("#dlUrl").focus();
 };
@@ -1542,11 +1555,11 @@ $("#dlClose").onclick = closeDl;
 $("#dlCancel").onclick = closeDl;
 $("#dlModal").addEventListener("click", e => { if (e.target.id === "dlModal") closeDl(); });
 $("#bStartDl").onclick = async () => {
+  if (!YTDLP_AVAILABLE) return;
   const url = $("#dlUrl").value.trim();
   if (!url) { $("#dlErr").textContent = "Вставь ссылку на видео"; $("#dlErr").hidden = false; return; }
   const sSec = readTcSec("#dlStartM", "#dlStartS"), eSec = readTcSec("#dlEndM", "#dlEndS");
-  const hasRange = sSec > 0 || eSec > 0;
-  if (hasRange && (eSec - sSec) < 1) {
+  if (eSec > 0 && (eSec - sSec) < 1) {
     $("#dlErr").textContent = "Минимальная длина отрезка - 1 секунда";
     $("#dlErr").hidden = false;
     return;
@@ -1563,8 +1576,8 @@ $("#bStartDl").onclick = async () => {
       url,
       name: $("#dlName").value.trim(),
       tags: $("#dlTags").value.trim(),
-      start: hasRange ? String(sSec) : "",
-      end: hasRange ? String(eSec) : "",
+      start: sSec > 0 ? String(sSec) : "",
+      end: eSec > 0 ? String(eSec) : "",
       audio_only: $("#dlAudio").checked,
     });
     pollDlTask(res.task.id);
@@ -1624,7 +1637,7 @@ let dupeIgnoredCount = 0;
 
 function closeDupes() {
   $("#dupesModal").classList.remove("open");
-  $("#dupesBody").querySelectorAll("video,audio").forEach(m => { m.pause(); m.removeAttribute("src"); m.load(); m.remove(); });
+  stopDupePlayers($("#dupesBody"));
 }
 
 function renderDupes() {
@@ -1642,7 +1655,7 @@ function renderDupes() {
           ${it.kind === "audio" ? '<div class="audio-ph">🔊</div>' :
             it.thumb_url ? `<img class="bg" src="${esc(it.thumb_url)}" alt=""><img class="fg" src="${esc(it.thumb_url)}" alt="">` :
             `<video class="fg" src="${esc(it.media_url)}#t=0.5" preload="metadata" muted></video>`}
-          <span class="badge">${fmtDur(it.dur)}</span>
+          ${it.dur != null ? `<span class="badge">${fmtDur(it.dur)}</span>` : ""}
         </div>
         <div class="ditem-meta">
           <div class="ditem-title">${esc(it.name)}</div>
@@ -1685,12 +1698,25 @@ $("#dupesBtn").onclick = async () => {
 $("#dClose").onclick = closeDupes;
 $("#dupesModal").addEventListener("click", e => { if (e.target.id === "dupesModal") closeDupes(); });
 
+function stopDupePlayers(scopeEl) {
+  scopeEl.querySelectorAll("video.dvid,audio.dvid").forEach(m => { m.pause(); m.removeAttribute("src"); m.load(); m.remove(); });
+  scopeEl.querySelectorAll(".dvid-close").forEach(b => b.remove());
+}
+
 $("#dupesBody").addEventListener("click", async e => {
+  const closeVid = e.target.closest(".dvid-close");
+  if (closeVid) {
+    e.stopPropagation();
+    const wrap = closeVid.closest("[data-dplay]");
+    if (wrap) stopDupePlayers(wrap);
+    return;
+  }
+  if (e.target.closest("video.dvid,audio.dvid")) return;
   const play = e.target.closest("[data-dplay]");
   if (play) {
     const existing = play.querySelector("video.dvid,audio.dvid");
-    if (existing) { existing.pause(); existing.remove(); return; }
-    $("#dupesBody").querySelectorAll("video.dvid,audio.dvid").forEach(m => { m.pause(); m.removeAttribute("src"); m.load(); m.remove(); });
+    if (existing) { stopDupePlayers(play); return; }
+    stopDupePlayers($("#dupesBody"));
     const kind = play.dataset.dkind;
     const m = document.createElement(kind === "audio" ? "audio" : "video");
     m.className = "dvid";
@@ -1699,8 +1725,19 @@ $("#dupesBody").addEventListener("click", async e => {
     m.autoplay = true;
     m.volume = state.vol;
     m.muted = state.volMuted;
+    m.addEventListener("volumechange", () => {
+      state.vol = m.volume;
+      state.volMuted = m.muted;
+      store.set("vol", m.volume);
+      store.set("volMuted", m.muted);
+    });
     if (kind === "audio") { m.style.position = "absolute"; m.style.bottom = "8px"; m.style.left = "8px"; m.style.width = "calc(100% - 16px)"; }
-    play.append(m);
+    const xBtn = document.createElement("button");
+    xBtn.type = "button";
+    xBtn.className = "dvid-close";
+    xBtn.title = "Закрыть плеер";
+    xBtn.textContent = "✕";
+    play.append(m, xBtn);
     return;
   }
   const rev = e.target.closest("[data-drev]");
@@ -1732,7 +1769,7 @@ $("#dupesBody").addEventListener("click", async e => {
       ? `Удалить мем «${target.name}»?\n\nФайл уйдет в Корзину Windows.`
       : `Удалить мем «${target.name}» с сервера безвозвратно?`;
     if (!confirm(msg)) return;
-    $("#dupesBody").querySelectorAll("video.dvid,audio.dvid").forEach(m => { m.pause(); m.removeAttribute("src"); m.load(); m.remove(); });
+    stopDupePlayers($("#dupesBody"));
     try {
       await apiPost(`/api/admin/memes/${target.id}/delete`, {});
       dupePairs = dupePairs.filter(p => p.a.id !== target.id && p.b.id !== target.id);
@@ -1942,7 +1979,7 @@ document.addEventListener("keydown", e => {
     if (typing) document.activeElement.blur();
     return;
   }
-  if (typing || anySubModal) return;
+  if (typing || anySubModal || e.ctrlKey || e.metaKey || e.altKey) return;
 
   if (mainOpen) {
     if (e.key === "ArrowRight" && currentIndex >= 0 && currentIndex < CATALOG.items.length - 1) openModal(currentIndex + 1);

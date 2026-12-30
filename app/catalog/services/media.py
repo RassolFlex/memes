@@ -7,6 +7,8 @@ import shutil
 import socket
 import subprocess
 import sys
+import threading
+import uuid
 from datetime import date
 from pathlib import Path
 from urllib.parse import urlparse
@@ -22,6 +24,7 @@ ALLOWED_MEDIA_EXT = VIDEO_EXT | AUDIO_EXT
 SKIP_DIRS = {
     "_catalog",
     "_uploads",
+    "_trash",
     "app",
     "staticfiles",
     "static",
@@ -34,10 +37,25 @@ SKIP_DIRS = {
     "__pycache__",
 }
 
+_MAT_PREFIX = r"(?:на|по|о|об|от|за|не|до|вы|пере|про|при|рас|раз|разъ|въ|съ|отъ|объ|подъ|под|с|у|в|ни|долбо|мозго|хуе|пиздо)?"
 MAT_RE = re.compile(
-    r"ху[йяеёи]|пизд|бля|[её]б[аеуёлн]|ёб|сук[аи]|пид[оа]р|нахер|дроч|говн|дерьм|жоп|долбо|залуп|обосра|писюн",
+    rf"(?<!\w)(?:"
+    rf"{_MAT_PREFIX}ху[йяеёию]"
+    rf"|{_MAT_PREFIX}пизд"
+    rf"|бля(?:д|т|х|ш|\b)"
+    rf"|{_MAT_PREFIX}(?:ёб|еб(?:а[лтнвшс]|у[тчнщш]|ё[тмш]|л[аоиуя]|и[сьт]|н[уи]|нут|ош))"
+    rf"|сук[аиуе]|сучк"
+    rf"|пид[оа]р"
+    rf"|нахер"
+    rf"|(?:на|по|от|пере|за|вы)?дроч"
+    rf"|говн|дерьм"
+    rf"|(?:в|по|под|с|на)?жоп"
+    rf"|залуп|обосра|писюн"
+    rf")",
     re.I,
 )
+
+HEX_COLOR_RE = re.compile(r"^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6})$")
 
 JUNK_RE = re.compile(
     r"субтитр|корректор|музык|подписывайтесь|в комментариях|продолжение следует|^пою|^взрыв$|\.com"
@@ -48,6 +66,7 @@ JUNK_RE = re.compile(
 NOWIN = 0x08000000 if os.name == "nt" else 0
 
 _WHISPER = None
+_WHISPER_LOCK = threading.Lock()
 
 
 def find_ffmpeg() -> str | None:
@@ -83,14 +102,41 @@ def find_node() -> str | None:
 
 
 def safe_join(root: Path, rel: str) -> Path:
+    raw = str(rel or "")
+    if not raw.strip() or "\x00" in raw or "\r" in raw or "\n" in raw:
+        raise ValueError("Некорректный путь к файлу")
     root_resolved = Path(root).resolve()
-    rel_clean = (rel or "").replace("\\", "/").lstrip("/")
+    rel_clean = raw.replace("\\", "/").lstrip("/")
+    parts = [p for p in rel_clean.split("/") if p]
+    if not parts or any(p in (".", "..") for p in parts):
+        raise ValueError("Некорректный путь к файлу")
     target = (root_resolved / rel_clean).resolve()
     try:
         target.relative_to(root_resolved)
     except ValueError as exc:
         raise ValueError("Некорректный путь к файлу") from exc
+    if target == root_resolved:
+        raise ValueError("Некорректный путь к файлу")
     return target
+
+
+def validate_hex_color(value: str) -> str:
+    clean = (value or "").strip()
+    if not clean:
+        return ""
+    if not HEX_COLOR_RE.match(clean):
+        raise ValueError("Цвет должен быть в формате #RGB или #RRGGBB")
+    return clean
+
+
+def sanitize_http_url(url: str) -> str:
+    clean = (url or "").strip()
+    if not clean or "\r" in clean or "\n" in clean or "\x00" in clean:
+        return ""
+    parsed = urlparse(clean)
+    if parsed.scheme.lower() not in ("http", "https") or not parsed.netloc:
+        return ""
+    return clean
 
 
 def meme_abs_path(meme: Meme) -> Path:
@@ -141,42 +187,64 @@ def parse_date_from_rel_path(rel_path: str) -> date | None:
     return None
 
 
+def _is_ip_public(ip_obj) -> bool:
+    mapped = getattr(ip_obj, "ipv4_mapped", None)
+    if mapped is not None:
+        ip_obj = mapped
+    return bool(
+        ip_obj.is_global
+        and not ip_obj.is_private
+        and not ip_obj.is_loopback
+        and not ip_obj.is_link_local
+        and not ip_obj.is_multicast
+        and not ip_obj.is_reserved
+        and not ip_obj.is_unspecified
+    )
+
+
 def validate_public_url(url: str) -> str:
-    """Проверяет URL для yt-dlp и защищает сервер от SSRF на локальные адреса."""
+    """Проверяет URL для yt-dlp и защищает сервер от SSRF на локальные и приватные адреса."""
     clean = (url or "").strip()
+    if not clean or "\r" in clean or "\n" in clean or "\x00" in clean:
+        raise ValueError("Некорректная ссылка")
     parsed = urlparse(clean)
-    if parsed.scheme not in ("http", "https") or not parsed.netloc:
+    if parsed.scheme.lower() not in ("http", "https") or not parsed.netloc:
         raise ValueError("Ссылка должна начинаться с http:// или https://")
-    host = (parsed.hostname or "").strip().lower()
-    if not host or host in ("localhost", "localhost.localdomain") or host.endswith((".local", ".internal")):
+    if parsed.username or parsed.password:
+        raise ValueError("Учетные данные в ссылке запрещены")
+    try:
+        port = parsed.port
+    except ValueError as exc:
+        raise ValueError("Некорректный порт в ссылке") from exc
+    if not settings.LOCAL_MODE and port not in (None, 80, 443):
+        raise ValueError("На сервере разрешены только стандартные порты 80 и 443")
+
+    host = (parsed.hostname or "").strip().lower().rstrip(".")
+    if not host or host in ("localhost", "localhost.localdomain") or host.endswith((".local", ".internal", ".localhost")):
         raise ValueError("Недопустимый хост в ссылке")
     try:
         ip = ipaddress.ip_address(host)
     except ValueError:
-        # Обычное доменное имя: на сервере (LOCAL_MODE=False) проверяем DNS от SSRF,
+        # Обычное доменное имя: на сервере (LOCAL_MODE=False) обязательно проверяем DNS от SSRF,
         # а локально разрешаем работу через TUN/VPN fake-ip прокси (198.18.0.0/15 и т.п.)
         if not settings.LOCAL_MODE:
             try:
-                infos = socket.getaddrinfo(host, None)
-            except socket.gaierror:
-                infos = []
+                infos = socket.getaddrinfo(host, port or (443 if parsed.scheme.lower() == "https" else 80))
+            except socket.gaierror as exc:
+                raise ValueError("Не удалось разрешить домен из ссылки") from exc
+            if not infos:
+                raise ValueError("Не удалось разрешить домен из ссылки")
             for info in infos:
                 addr = info[4][0]
                 try:
                     resolved_ip = ipaddress.ip_address(addr)
                 except ValueError:
-                    continue
-                if (
-                    resolved_ip.is_private
-                    or resolved_ip.is_loopback
-                    or resolved_ip.is_link_local
-                    or resolved_ip.is_multicast
-                    or resolved_ip.is_reserved
-                ):
+                    raise ValueError("Некорректный IP-адрес домена")
+                if not _is_ip_public(resolved_ip):
                     raise ValueError("Домен указывает на приватный/локальный адрес")
         return clean
 
-    if ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_multicast or ip.is_reserved:
+    if not _is_ip_public(ip):
         raise ValueError("Запрещены локальные и приватные IP-адреса")
     return clean
 
@@ -200,7 +268,16 @@ def probe(path: str | Path, timeout: int = 30) -> dict:
         info["dur"] = round(int(m[1]) * 3600 + int(m[2]) * 60 + float(m[3]), 2)
     m = re.search(r"Video: .*?(\d{2,5})x(\d{2,5})", r.stderr)
     if m:
-        info["w"], info["h"] = int(m[1]), int(m[2])
+        w, h = int(m[1]), int(m[2])
+        rot_m = re.search(r"(?:displaymatrix:\s*rotation of|rotate\s*:)\s*([+-]?\d+(?:\.\d+)?)", r.stderr, re.I)
+        if rot_m:
+            try:
+                rot = int(round(abs(float(rot_m.group(1))))) % 180
+                if rot == 90:
+                    w, h = h, w
+            except ValueError:
+                pass
+        info["w"], info["h"] = w, h
     info["has_video"] = bool(re.search(r"Stream #\d+:\d+.*?: Video:", r.stderr))
     info["has_audio"] = bool(re.search(r"Stream #\d+:\d+.*?: Audio:", r.stderr))
     return info
@@ -280,12 +357,6 @@ def transcribe_info(full: str | Path, timeout: int = 300) -> tuple[str | None, s
     except Exception:
         return None, None
 
-    if _WHISPER is None:
-        try:
-            _WHISPER = WhisperModel("large-v3-turbo", device="cuda", compute_type="float16")
-        except Exception:
-            _WHISPER = WhisperModel("small", device="cpu", compute_type="int8")
-
     r = subprocess.run(
         [ffmpeg, "-v", "error", "-i", str(full), "-t", "120", "-vn", "-ac", "1", "-ar", "16000", "-f", "f32le", "-"],
         capture_output=True,
@@ -296,15 +367,22 @@ def transcribe_info(full: str | Path, timeout: int = 300) -> tuple[str | None, s
     if len(audio) < 1600:
         return "", None
 
-    def run():
-        segs, info = _WHISPER.transcribe(audio, beam_size=5, condition_on_previous_text=False)
-        return [{"t": s.text, "nsp": s.no_speech_prob} for s in segs], getattr(info, "language", None)
+    with _WHISPER_LOCK:
+        if _WHISPER is None:
+            try:
+                _WHISPER = WhisperModel("large-v3-turbo", device="cuda", compute_type="float16")
+            except Exception:
+                _WHISPER = WhisperModel("small", device="cpu", compute_type="int8")
 
-    try:
-        segs, lang = run()
-    except Exception:
-        _WHISPER = WhisperModel("small", device="cpu", compute_type="int8")
-        segs, lang = run()
+        def run():
+            segs, info = _WHISPER.transcribe(audio, beam_size=5, condition_on_previous_text=False)
+            return [{"t": s.text, "nsp": s.no_speech_prob} for s in segs], getattr(info, "language", None)
+
+        try:
+            segs, lang = run()
+        except Exception:
+            _WHISPER = WhisperModel("small", device="cpu", compute_type="int8")
+            segs, lang = run()
     return clean_segments(segs), lang
 
 
@@ -404,18 +482,46 @@ def to_recycle_bin(paths: list[str]):
         raise OSError(f"Не удалось переместить в Корзину (код {rc})")
 
 
-def delete_files_safe(paths: list[Path | str]):
-    existing = [str(Path(p)) for p in paths if p and os.path.exists(p)]
+def _move_to_trash(paths: list[str]):
+    trash_root = getattr(settings, "MEMES_TRASH_ROOT", None)
+    if not trash_root:
+        for p in paths:
+            try:
+                os.remove(p)
+            except OSError:
+                pass
+        return
+    day_dir = Path(trash_root).resolve() / date.today().isoformat()
+    day_dir.mkdir(parents=True, exist_ok=True)
+    for p in paths:
+        src = Path(p)
+        if not src.exists():
+            continue
+        dst = day_dir / f"{uuid.uuid4().hex[:8]}_{src.name}"
+        try:
+            shutil.move(str(src), str(dst))
+        except OSError:
+            try:
+                os.remove(p)
+            except OSError:
+                pass
+
+
+def delete_files_safe(paths: list[Path | str], *, permanent: bool = False):
+    existing = [str(Path(p)) for p in paths if p and os.path.isfile(p)]
     if not existing:
         return
-    if settings.LOCAL_MODE and os.name == "nt":
-        to_recycle_bin(existing)
-    else:
+    if permanent:
         for p in existing:
             try:
                 os.remove(p)
             except OSError:
                 pass
+        return
+    if settings.LOCAL_MODE and os.name == "nt":
+        to_recycle_bin(existing)
+    else:
+        _move_to_trash(existing)
 
 
 def cleanup_orphan_thumb(thumb_name: str, exclude_meme_id: int | None = None):
